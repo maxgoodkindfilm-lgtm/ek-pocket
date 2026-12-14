@@ -827,26 +827,26 @@ function setEnc(m, s, mon, extra) {
 }
 
 // ================= tips written from the data (always available, even when guides are locked)
-const ITEM_TIP = {'Quick Claw': 'can move first about 1 time in 5', 'BrightPowder': 'makes your moves miss ~10% more', 'Lax Incense': 'acts like BrightPowder (~10% more misses)',
-  'Focus Band': '~10% chance to hang on at 1 HP', "King's Rock": 'its hits can flinch (~10%)', 'Scope Lens': 'raised crit rate', 'Choice Band': '1.5x Attack but locked into one move',
-  'Leftovers': 'heals 1/16 a turn', 'Shell Bell': 'heals off damage it deals', 'Sitrus Berry': 'heals 30 HP once below half', 'Lum Berry': 'cures its first status',
-  'Chesto Berry': 'wakes up once', 'Liechi Berry': '+1 Atk at 1/4 HP, finish it in one hit', 'Salac Berry': '+1 Spe at 1/4 HP', 'Petaya Berry': '+1 SpA at 1/4 HP',
-  'Ganlon Berry': '+1 Def at 1/4 HP', 'Apicot Berry': '+1 SpD at 1/4 HP', 'White Herb': 'undoes its first stat drop (e.g. Intimidate)', 'Thick Club': 'doubles its Attack', 'Light Ball': 'doubles its SpA',
-  'Macho Brace': 'halves its Speed', 'Soul Dew': '1.5x SpA and SpD', 'DeepSeaTooth': 'doubles its SpA', 'DeepSeaScale': 'doubles its SpD'};
+const ITEM_TIP = {'Quick Claw': '~20% to move first', 'BrightPowder': '~10% more misses', 'Lax Incense': '~10% more misses',
+  'Focus Band': '~10% to live at 1 HP', "King's Rock": 'can flinch', 'Scope Lens': 'high crit rate', 'Choice Band': '1.5x Atk, locked in',
+  'Leftovers': 'heals 1/16 a turn', 'Shell Bell': 'heals off its hits', 'Sitrus Berry': '+30 HP below half', 'Lum Berry': 'cures first status',
+  'Chesto Berry': 'wakes up once', 'Liechi Berry': '+1 Atk at 1/4 HP: OHKO it', 'Salac Berry': '+1 Spe at 1/4 HP', 'Petaya Berry': '+1 SpA at 1/4 HP',
+  'Ganlon Berry': '+1 Def at 1/4 HP', 'Apicot Berry': '+1 SpD at 1/4 HP', 'White Herb': 'undoes first stat drop', 'Thick Club': '2x Atk', 'Light Ball': '2x SpA',
+  'Macho Brace': 'half Speed', 'Soul Dew': '1.5x SpA and SpD', 'DeepSeaTooth': '2x SpA', 'DeepSeaScale': '2x SpD'};
 const MOVE_TIP = {
-  boom: [['Explosion', 'Self-Destruct'], 'can explode: more likely the lower its HP; leave it till last and it can\'t (video guide)'],
-  prio: [['Quick Attack', 'Extreme Speed', 'ExtremeSpeed', 'Mach Punch', 'Shadow Sneak', 'Ice Shard', 'Fake Out'], 'has priority: the AI always uses it if it sees a kill'],
-  slow: [['Thunder Wave', 'Rock Tomb', 'Icy Wind', 'Glare', 'Stun Spore', 'Mud Shot', 'Scary Face', 'String Shot', 'Cotton Spore'], 'speed control: if you\'re faster it nearly always uses this first'],
-  sleep: [['Hypnosis', 'Sleep Powder', 'Spore', 'Sing', 'Lovely Kiss', 'GrassWhistle', 'Grasswhistle', 'Yawn'], 'sleep: Chesto/Lum Berry helps'],
-  burn: [['Will-O-Wisp'], 'burns physical attackers: Rawst/Lum'],
-  setup: [['Swords Dance', 'Dragon Dance', 'Calm Mind', 'Bulk Up', 'Belly Drum', 'Curse', 'Agility', 'Growth', 'Tail Glow', 'Cosmic Power'], 'can set up: don\'t give it free turns'],
-  bounce: [['Counter', 'Mirror Coat'], 'reflects damage back if it survives'],
-  trap: [['Mean Look', 'Block', 'Spider Web'], 'traps you in'],
-  perish: [['Perish Song', 'Destiny Bond'], 'can take you down with it'],
-  heal: [['Recover', 'Softboiled', 'Slack Off', 'Milk Drink', 'Rest', 'Moonlight', 'Morning Sun', 'Synthesis'], 'heals: ~50% if it\'s slower (video guide)'],
-  fixed: [['Endeavor', 'Super Fang', 'Seismic Toss', 'Night Shade', 'Dragon Rage', 'SonicBoom'], 'fixed damage ignores your bulk'],
+  boom: [['Explosion', 'Self-Destruct'], "can boom; can't if it's out last"],
+  prio: [['Quick Attack', 'Extreme Speed', 'ExtremeSpeed', 'Mach Punch', 'Shadow Sneak', 'Ice Shard', 'Fake Out'], 'priority, always used for a kill'],
+  slow: [['Thunder Wave', 'Rock Tomb', 'Icy Wind', 'Glare', 'Stun Spore', 'Mud Shot', 'Scary Face', 'String Shot', 'Cotton Spore'], "used first if you're faster"],
+  sleep: [['Hypnosis', 'Sleep Powder', 'Spore', 'Sing', 'Lovely Kiss', 'GrassWhistle', 'Grasswhistle', 'Yawn'], 'sleep: Chesto/Lum'],
+  burn: [['Will-O-Wisp'], 'burn: Rawst/Lum'],
+  setup: [['Swords Dance', 'Dragon Dance', 'Calm Mind', 'Bulk Up', 'Belly Drum', 'Curse', 'Agility', 'Growth', 'Tail Glow', 'Cosmic Power'], 'sets up: no free turns'],
+  bounce: [['Counter', 'Mirror Coat'], 'reflects damage'],
+  trap: [['Mean Look', 'Block', 'Spider Web'], 'traps you'],
+  perish: [['Perish Song', 'Destiny Bond'], 'takes you with it'],
+  heal: [['Recover', 'Softboiled', 'Slack Off', 'Milk Drink', 'Rest', 'Moonlight', 'Morning Sun', 'Synthesis'], '~50% heals if slower'],
+  fixed: [['Endeavor', 'Super Fang', 'Seismic Toss', 'Night Shade', 'Dragon Rage', 'SonicBoom'], 'fixed damage'],
   ohko: [['Sheer Cold', 'Guillotine', 'Horn Drill'], 'OHKO move'],
-  swap: [['Skill Swap', 'Trick', 'Encore', 'Baton Pass'], 'tricky support move'],
+  swap: [['Skill Swap', 'Trick', 'Encore', 'Baton Pass'], 'disruptive support'],
 };
 const ABIL_TIP = {'Arena Trap': 'traps grounded mons', 'Shadow Tag': 'you can\'t switch out', 'Magnet Pull': 'traps Steel types', 'Intimidate': '-1 Atk when it comes in',
   'Wonder Guard': 'only super-effective hits land', 'Speed Boost': '+1 Spe every turn', 'Huge Power': 'double Attack', 'Pure Power': 'double Attack', 'Guts': 'stronger if statused',
@@ -858,24 +858,24 @@ function weakTo(sp) { const ty = typesOf(sp); return ALL_TYPES.filter(a => L.eff
 function tipsFor(t) {
   const out = [];
   const lead = t.m[0], f = fieldOf(t);
-  out.push({k: 'lead', x: `Lead ${lead.s} Lv${lead.l}${t.d && t.m[1] ? ` + ${t.m[1].s}` : ''}. ${lead.s} is weak to ${weakTo(lead.s).join(', ') || 'nothing'}.`});
-  if (f.weather === 'Sun') out.push({k: 'field', x: 'Permanent sun: Fire 1.5x, Water 0.5x, Chlorophyll doubles speed. Solar Beam AI quirk applies (see Guides).'});
-  if (f.weather === 'Rain') out.push({k: 'field', x: 'Permanent rain: Water 1.5x, Fire 0.5x, Swift Swim doubles speed, Thunder never misses.'});
-  if (f.weather === 'Sand') out.push({k: 'field', x: 'Sandstorm: chip damage each turn to anything not Rock, Ground or Steel.'});
+  out.push({k: 'lead', x: `Leads ${lead.s} Lv${lead.l}${t.d && t.m[1] ? ` + ${t.m[1].s}` : ''}. Weak to ${weakTo(lead.s).join(', ') || 'nothing'}.`});
+  if (f.weather === 'Sun') out.push({k: 'field', x: 'Permanent sun: Fire up, Water down, Chlorophyll fast. Solar Beam AI quirk.'});
+  if (f.weather === 'Rain') out.push({k: 'field', x: 'Permanent rain: Water up, Fire down, Swift Swim fast.'});
+  if (f.weather === 'Sand') out.push({k: 'field', x: 'Sandstorm chips anything not Rock, Ground or Steel.'});
   if (t.d) {
-    out.push({k: 'field', x: 'Double battle: spread moves hit both foes. Watch partner combos.'});
+    out.push({k: 'field', x: 'Double battle: watch partner combos.'});
     const air = t.m.some(m => typesOf(m.s).includes('Flying') || m.a === 'Levitate');
     const eq = t.m.filter(m => m.m.some(x => ['Earthquake', 'Magnitude', 'Surf', 'Explosion', 'Self-Destruct'].includes(x)));
-    if (air && eq.length) out.push({k: 'field', x: `${eq.map(m => m.s).join(', ')} gets extra weight on spread moves next to a Flying/Levitate partner (AI rule).`});
+    if (air && eq.length) out.push({k: 'field', x: `${eq.map(m => m.s).join(', ')}: spread moves weighted up next to a Flying/Levitate partner.`});
   }
-  if (t.ai === 11 || t.ai === 15) out.push({k: 'ai', x: 'Set-up AI: expect boosts or status on turn 1.'});
-  if (t.ai === 23) out.push({k: 'ai', x: 'Risky AI: gambles on risky moves (Explosion, OHKO moves) far more than usual.'});
+  if (t.ai === 11 || t.ai === 15) out.push({k: 'ai', x: 'Set-up AI: boosts or status turn 1.'});
+  if (t.ai === 23) out.push({k: 'ai', x: 'Risky AI: booms and gambles far more.'});
   for (const m of t.m) {
     const bits = [];
     if (m.i && ITEM_TIP[m.i]) bits.push(`@${m.i}: ${ITEM_TIP[m.i]}`);
     if (m.a && ABIL_TIP[m.a]) bits.push(`${m.a}: ${ABIL_TIP[m.a]}`);
     for (const [moves, tip] of Object.values(MOVE_TIP)) { const hit = m.m.filter(x => moves.includes(x)); if (hit.length) bits.push(`${hit.join('/')}: ${tip}`); }
-    if (f.weather === 'Sun' && m.m.includes('Solar Beam')) bits.push('Solar Beam in sun fires in one turn');
+    if (f.weather === 'Sun' && m.m.includes('Solar Beam')) bits.push('one-turn Solar Beam');
     if (bits.length) out.push({k: 'mon', s: m.s, x: bits.join(' · ')});
   }
   const me = activeMon();
@@ -883,13 +883,10 @@ function tipsFor(t) {
     try {
       const sMe = L.speedOf(L.mkMon(meInput(me, t)), t.b >= 2, f.weather);
       const faster = t.m.filter((m, j) => L.speedOf(L.mkMon(foeInput(m, t, j)), false, f.weather) > sMe).map(m => m.s);
-      out.push({k: 'speed', x: faster.length ? `Faster than your ${label(me.m)} (${sMe} Spe): ${faster.join(', ')}.` : `Your ${label(me.m)} (${sMe} Spe) outspeeds their whole team.`});
+      out.push({k: 'speed', x: faster.length ? `Faster than your ${label(me.m)} (${sMe}): ${faster.join(', ')}.` : `Your ${label(me.m)} (${sMe}) outspeeds them all.`});
     } catch (e) {}
   }
-  const xp = t.m.reduce((a, m) => a + m.x, 0);
-  const cap = capFor(TIDX[t.n]);
-  out.push({k: 'exp', x: `Worth +${xp.toLocaleString()} EXP${cap && cap.cap ? `; cap for ${cap.who} is ${cap.cap}` : ''}.`});
-  if (out.filter(o => o.k === 'mon').length === 0) out.splice(1, 0, {k: 'note', x: 'Nothing tricky on this team: no dangerous items, priority, booms or traps. Play the type matchups and watch the EXP.'});
+  if (out.filter(o => o.k === 'mon').length === 0) out.splice(1, 0, {k: 'note', x: 'No hax items, priority, booms or traps.'});
   return out;
 }
 // ================= battle tab: a checklist of encounters and trainers in game order
@@ -914,14 +911,14 @@ function splitBar() {
   return `<button class="split" data-act="pick" aria-label="All trainers by split"><span class="sl"><b>${esc(D.splits[k].n)} split</b> · ${tr.length - done} of ${tr.length} left${cap && cap.cap ? ` · cap ${cap.cap}` : ''}</span><span class="sbar"><i style="width:${tr.length ? Math.round(100 * done / tr.length) : 0}%"></i></span></button>`;
 }
 function guidePicks(m) {
-  const s = new Set(); if (!G || !G.enc[m]) return s;
-  const txt = G.enc[m].map(x => [].concat(x.x).join(' ')).join(' ');
-  for (const sp of MET_SPECIES[m] || []) if (new RegExp('\\b' + sp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(txt)) s.add(sp);
+  const s = new Set(); if (!G || !G.enc || !G.enc[m]) return s;
+  const want = new Set(G.enc[m].pick.map(x => x.toLowerCase()));
+  for (const sp of MET_SPECIES[m] || []) if (want.has(sp.toLowerCase())) s.add(sp);
   return s;
 }
 function encChip(s, p, own, picks, m) {
-  const sp = normSp(s), dupe = own.has(famOf(sp)), pk = picks.has(sp);
-  return `<button class="ec${dupe ? ' dupe' : ''}${pk ? ' pick' : ''}" data-encpick="${esc(sp)}" data-m="${esc(m)}">${spr(sp, 40)}<span>${esc(sp)}</span><span class="p">${esc(p)}</span>${dupe ? '<span class="dt">dupe</span>' : pk ? '<span class="dt g">guide</span>' : ''}</button>`;
+  const sp = normSp(s), dupe = own.has(famOf(sp)), pk = !dupe && picks.has(sp);
+  return `<button class="ec${dupe ? ' dupe' : ''}${pk ? ' pick' : ''}" data-encpick="${esc(sp)}" data-m="${esc(m)}">${spr(sp, 40)}<span>${esc(sp)}</span><span class="p">${esc(p)}</span>${dupe ? '<span class="dt">dupe</span>' : pk ? '<span class="dt g">pick</span>' : ''}</button>`;
 }
 function encNotes(m) {
   const out = [];
@@ -943,7 +940,7 @@ function encCard(e) {
     for (const [lv, s] of a.gifts || []) rows += `<div class="em"><div class="emh">Gift <span class="mut">${esc(/^\d+$/.test(lv) ? 'Lv ' + lv : lv)}</span></div><div class="encg">${encChip(s, 'gift', own, picks, m)}</div></div>`;
   }
   const notes = encNotes(m);
-  const gs = G && G.enc[m] ? G.enc[m] : null;
+  const gs = G && G.enc && G.enc[m] ? forMe(G.enc[m].tips) : [];
   const r = encOf(m);
   let act;
   if (mem.encOpen === m) {
@@ -957,9 +954,9 @@ function encCard(e) {
     <div class="ech"><span class="tag${e.again ? ' again' : ''}">${e.again ? 'Delayed encounter' : 'New encounter'}</span><b>${esc(MET_NAME[m])}</b></div>
     ${e.again ? `<p class="mut sm">You delayed this one and you're back here now.</p>` : ''}
     ${rows}
-    ${notes.length ? `<div class="enote">${notes.map(n => `<div>• ${esc(n)} <span class="src">EK docs</span></div>`).join('')}</div>` : ''}
-    ${gs ? `<details class="gd"><summary>Guide tips (${gs.length})</summary>${gs.map(g => `<div class="gq"><span class="src">${g.src === 'aubs' ? "Aubs' guide" : 'Video guide'} · ${esc(g.t)}</span>${[].concat(g.x).map(p => `<p>${esc(p)}</p>`).join('')}</div>`).join('')}</details>` : (G ? '' : `<p class="mut sm">Unlock the guides on the Guides tab to see their advice here.</p>`)}
-    <p class="mut sm">Tap a Pokémon to log it. Gold = picked out by the guides, grey = dupe.</p>
+    ${notes.length || gs.length ? `<ul class="gl enote">${gs.map(gl).join('')}${notes.map(gl).join('')}</ul>` : ''}
+    ${G ? '' : `<p class="mut sm">Unlock the guides (Guides tab) for tips here.</p>`}
+    <p class="mut sm">Tap a Pokémon to log it. Gold = recommended, grey = dupe.</p>
     ${act}</section>`;
 }
 function delayedChip() {
@@ -1395,11 +1392,19 @@ async function unlockGuides(k, quiet) {
     return true;
   } catch (e) { if (!quiet) toast("That key didn't unlock the guides. Check the spelling."); return false; }
 }
-const srcName = s => s === 'aubs' ? "Aubs' guide" : 'Video guide';
-function snip(g, open) {
-  const ps = [].concat(g.x);
-  return `<details class="gq" ${open ? 'open' : ''}><summary><span class="src">${srcName(g.src)} · ${esc(g.t)}</span><span class="first">${esc(ps[0].replace(/^•\s*/, '').slice(0, 140))}${ps[0].length > 140 || ps.length > 1 ? '…' : ''}</span></summary>${ps.map(p => `<p>${esc(p)}</p>`).join('')}</details>`;
+// starter-specific lines start with [T] Treecko, [C] Torchic, [M] Mudkip
+const ST_TAG = {Treecko: 'T', Torchic: 'C', Mudkip: 'M'};
+function forMe(list) {
+  const me = ST_TAG[starterPick()];
+  return (list || []).filter(x => { const m = /^\[([TCM])\] /.exec(x); return !m || !me || m[1] === me; }).map(x => x.replace(/^\[[TCM]\] /, ''));
 }
+function gl(x) {
+  const c = /^(Video guide|Aubs' guide) conflicts: (.+)$/.exec(x);
+  if (c) return `<li class="cf"><b>${esc(c[1])} conflicts:</b> ${esc(c[2])}</li>`;
+  const m = /^([^:]{2,24}): (.+)$/.exec(x);
+  return `<li>${m ? `<b>${esc(m[1])}:</b> ${esc(m[2])}` : esc(x)}</li>`;
+}
+const ul = list => list.length ? `<ul class="gl">${list.map(gl).join('')}</ul>` : '';
 function betweenHere(ti) {
   // notes, encounters and items between this trainer and the next one you'll fight
   const nx = nextVisible(ti, 1);
@@ -1425,55 +1430,45 @@ function betweenHere(ti) {
 }
 function renderGuides() {
   const t = D.trainers[st.ti], k = splitIdx(st.ti), sp = D.splits[k];
-  let h = `<div class="here"><span class="mut">You're at</span> <b>${esc(t.n)}</b> <span class="mut">· ${esc(t.a)} · ${esc(sp.n)} split</span></div>`;
-  if (!G) h += `<div class="card lock"><b>Unlock the guides</b><p class="sm mut">Aubs' guide and the video guide are locked on this copy because the site is public. Enter your guide key once; it syncs to your other devices.</p>
+  let h = `<div class="here"><span class="mut">You're at</span> <b>${esc(t.n)}</b> <span class="mut">· ${esc(t.a)}</span></div>`;
+  if (!G) h += `<div class="card lock"><b>Unlock the guides</b><p class="sm mut">Locked on this copy because the site is public. Enter your key once; it syncs to your other devices.</p>
     <div class="row"><input type="text" id="gkey" placeholder="Guide key" autocomplete="off" autocapitalize="off" autocorrect="off"><button class="btn pri" data-act="unlock">Unlock</button></div></div>`;
-  // tips
+  // this trainer: plan from the guides, then what the data says about their team
+  const plan = G ? forMe(G.tr[st.ti]) : [];
   const tips = tipsFor(t);
-  h += `<h2>Beating ${esc(t.n)}</h2><div class="card tips">${tips.map(x => `<div class="tip k-${x.k}">${x.s ? spr(x.s, 32) : '<i class="tdot"></i>'}<span>${x.s ? `<b>${esc(x.s)}</b> ` : ''}${esc(x.x)}</span></div>`).join('')}
-    ${t.no ? t.no.map(n => `<div class="tip"><i class="tdot"></i><span>${esc(n)} <span class="src">EK docs</span></span></div>`).join('') : ''}</div>`;
-  const gs = G && G.tr[st.ti] ? G.tr[st.ti] : [];
-  if (gs.length) h += `<h3>From the guides</h3>${gs.map((g, i) => snip(g, i === 0 && [].concat(g.x).length < 4)).join('')}`;
-  else if (G) h += `<p class="mut sm" style="margin:8px 2px">The guides don't mention this trainer by name; the tips above are worked out from their team.</p>`;
+  h += `<h2>Beating ${esc(t.n)}</h2><div class="card tips">${plan.length ? `<ul class="gl plan">${plan.map(gl).join('')}</ul>` : ''}
+    ${tips.map(x => `<div class="tip k-${x.k}">${x.s ? spr(x.s, 32) : '<i class="tdot"></i>'}<span>${x.s ? `<b>${esc(x.s)}</b> ` : ''}${esc(x.x)}</span></div>`).join('')}
+    ${t.no ? `<ul class="gl">${t.no.map(gl).join('')}</ul>` : ''}</div>`;
   // between here and the next trainer
   const bw = betweenHere(st.ti);
   const nxT = bw.nx != null ? D.trainers[bw.nx] : null;
-  h += `<h2>Before ${nxT ? esc(nxT.n) : 'the end'}</h2><div class="card">`;
   const lines = [];
-  for (const m of bw.encs) { const r = encOf(m); lines.push(`<div class="bl"><span class="bi">◎</span><span>Encounter: <b>${esc(MET_NAME[m])}</b> ${r ? `<span class="mut">(${r.s}${r.mon ? ': ' + esc(r.mon) : ''})</span>` : '<span class="mut">(not logged yet)</span>'}</span></div>`); }
-  for (const n of bw.notes) lines.push(`<div class="bl"><span class="bi">•</span><span>${esc(n)} <span class="src">EK docs</span></span></div>`);
-  for (const it of bw.items) lines.push(`<div class="bl"><span class="bi">◆</span><span><b>${esc(it.nm)}</b> · ${esc(it.where)}: ${esc(it.how)} <span class="src${it.ek ? ' ek' : ''}">${it.ek ? 'EK' : 'vanilla, may have moved in EK'}</span></span></div>`);
-  h += lines.join('') || '<p class="mut sm" style="margin:0">Nothing to pick up between here and the next trainer.</p>';
-  h += `</div>`;
-  // this split
-  h += `<h2>${esc(sp.n)} split guide</h2>`;
+  for (const m of bw.encs) { const r = encOf(m); lines.push(`<li class="ge"><b>${esc(MET_NAME[m])}</b> encounter <span class="mut">${r ? `· ${r.s}${r.mon ? ': ' + esc(r.mon) : ''}` : '· not logged'}</span></li>`); }
+  for (const it of bw.items) lines.push(`<li class="gi"><b>${esc(it.nm)}</b> <span class="mut">· ${esc(it.where)}: ${esc(it.how)}</span>${it.ek ? '' : ' <span class="vn">vanilla spot</span>'}</li>`);
+  for (const n of bw.notes) lines.push(gl(n));
+  h += `<h2>Before ${nxT ? esc(nxT.n) : 'the end'}</h2><div class="card">${lines.length ? `<ul class="gl">${lines.join('')}</ul>` : '<p class="mut sm" style="margin:0">Nothing to pick up before the next trainer.</p>'}</div>`;
+  // this split at a glance
+  h += `<h2>${esc(sp.n)} split</h2>`;
   if (G) {
-    const sg = G.split[k] || {aubs: [], video: []};
-    const parts = [];
-    for (const ci of sg.video) { const c = G.video.chapters.find(x => x.n === ci); if (c) parts.push(`<details class="gsec"><summary><span class="src">Video guide · ${esc(c.time)}</span><b>${esc(c.t)}</b></summary>${c.p.map(p => `<p>${esc(p)}</p>`).join('')}</details>`); }
-    for (const si of sg.aubs) { const s = G.aubs[si]; parts.push(`<details class="gsec"><summary><span class="src">Aubs' guide</span><b>${esc(s.t)}</b></summary>${s.p.map(p => `<p>${esc(p)}</p>`).join('')}</details>`); }
-    h += parts.join('') || `<p class="mut sm">Aubs' guide ends at Norman; the video guide covers this split${sg.video.length ? '' : ' only briefly'}.</p>`;
-  } else h += `<p class="mut sm">Unlock the guides to see this split's sections.</p>`;
-  // library
-  if (G) {
-    h += `<h2>All guides</h2><div class="srch" style="position:static"><input type="search" id="gq" placeholder="Search both guides" value="${esc(mem.guideQ)}"></div><div id="glib"></div>`;
-  }
+    const s = G.splits[k] || {};
+    const grp = (lbl, list, cls) => { const l = forMe(list); return l.length ? `<div class="sh ${cls}">${lbl}</div>${ul(l)}` : ''; };
+    h += `<div class="card glance">${grp('Do', s.do, 'do')}${grp('Plan', s.plan, 'pl')}${grp('Watch out', s.watch, 'wo')}${s.par ? `<p class="par">${esc(s.par)}</p>` : ''}</div>`;
+    h += `<details class="card basics"><summary>Run basics</summary><div class="sh">How the AI thinks</div>${ul(G.basics.ai)}<div class="sh">General</div>${ul(G.basics.run)}</details>`;
+    h += `<div class="srch" style="position:static"><input type="search" id="gq" placeholder="Search all notes" value="${esc(mem.guideQ)}"></div><div id="glib"></div>`;
+  } else h += `<p class="mut sm">Unlock the guides to see this split at a glance.</p>`;
   $('#v-guides').innerHTML = h;
   if (G) drawLibrary();
 }
 function drawLibrary() {
   const q = mem.guideQ.trim().toLowerCase(); const el = $('#glib'); if (!el) return;
-  const blocks = [];
-  const add = (src, title, ps) => {
-    const hit = q ? ps.filter(p => p.toLowerCase().includes(q)) : ps;
-    if (q && !hit.length && !title.toLowerCase().includes(q)) return;
-    blocks.push(`<details class="gsec" ${q ? 'open' : ''}><summary><span class="src">${src}</span><b>${esc(title)}</b>${q ? ` <span class="mut sm">${hit.length} match${hit.length === 1 ? '' : 'es'}</span>` : ''}</summary>${(q ? hit : ps).map(p => `<p>${q ? hl(p, q) : esc(p)}</p>`).join('')}</details>`);
-  };
-  add('Video guide', 'About this guide', G.video.intro);
-  for (const c of G.video.chapters) add('Video guide · ' + c.time, `Chapter ${c.n}: ${c.t}`, c.p);
-  for (const s of G.aubs) add("Aubs' guide", s.t, s.p);
-  add('Your plan', 'XP management plan', G.xp.split('\n').filter(Boolean));
-  el.innerHTML = blocks.join('') || '<div class="empty">Nothing matches</div>';
+  if (!q) { el.innerHTML = ''; return; }
+  const out = [];
+  const add = (label, list) => { const hit = forMe(list).filter(x => x.toLowerCase().includes(q) || label.toLowerCase().includes(q)); if (hit.length) out.push(`<div class="card"><div class="sh">${esc(label)}</div><ul class="gl">${hit.map(x => gl(x).replace(/<li([^>]*)>/, '<li$1>')).join('')}</ul></div>`); };
+  G.splits.forEach((s, k) => add(D.splits[k].n + ' split', [].concat(s.do || [], s.plan || [], s.watch || [])));
+  for (const i of order()) if (G.tr[i] && visible(i)) add(D.trainers[i].n, G.tr[i]);
+  for (const [m, v] of Object.entries(G.enc)) add((MET_NAME[m] || m) + ' encounter', v.tips);
+  add('Run basics', G.basics.ai.concat(G.basics.run));
+  el.innerHTML = out.slice(0, 40).join('') || '<div class="empty">Nothing matches</div>';
 }
 function hl(p, q) { const i = p.toLowerCase().indexOf(q); if (i < 0) return esc(p); return esc(p.slice(0, i)) + '<mark>' + esc(p.slice(i, i + q.length)) + '</mark>' + esc(p.slice(i + q.length)); }
 
