@@ -1192,7 +1192,7 @@ function drawCalc(resultsOnly) {
     const rollTxt = z.kills === z.n ? 'kills every roll' : z.kills ? `kills ${z.kills}/${z.n} rolls` : z.critKills ? `crit kills ${z.critKills}/${z.n}` : '';
     return `<details class="rl c${mine ? ' mine' : ''}${cls}"><summary class="rs">${mchip(shortMv(z.name))}<span class="pc">${lo.toFixed(0)}–${hi.toFixed(0)}%</span><span class="kot">${tag}</span>
       <span class="dbar"><i class="rng" style="left:${Math.min(lo, 100)}%;width:${Math.max(1.5, Math.min(hi, 100) - Math.min(lo, 100))}%"></i><span class="hpm" style="left:calc(${Math.min(hpP, 100)}% - 1px)"></span></span></summary>
-      <div class="rd">${z.lo}–${z.hi} dmg (${lo.toFixed(1)}–${hi.toFixed(1)}%) · crit ${Math.round(100 * z.clo / z.mx)}–${Math.round(100 * z.chi / z.mx)}%${rollTxt ? ' · ' + rollTxt : ''} · ${esc(koShort(z.ko)) || 'no KO'}</div></details>`;
+      <div class="rd"><div><b>Normal</b> ${z.lo}–${z.hi} HP <span>(${lo.toFixed(1)}–${hi.toFixed(1)}%)</span></div><div><b>Crit</b> ${z.clo}–${z.chi} HP <span>(${(100 * z.clo / z.mx).toFixed(1)}–${(100 * z.chi / z.mx).toFixed(1)}%)</span></div><div>${rollTxt ? rollTxt + ' · ' : ''}${esc(koShort(z.ko)) || 'no KO'} · target has ${z.hp}/${z.mx} HP</div></div></details>`;
   }).join('');
   const sp = r.sMe > r.sFoe ? ['f', 'You move first'] : r.sMe < r.sFoe ? ['s', 'They move first'] : ['t', 'Speed tie'];
   const results = `<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>
