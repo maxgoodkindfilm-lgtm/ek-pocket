@@ -219,6 +219,7 @@
       const w = data.getUint32(M + 4, true);
       const ivs = {hp: w & 31, atk: w >>> 5 & 31, def: w >>> 10 & 31, spe: w >>> 15 & 31, spa: w >>> 20 & 31, spd: w >>> 25 & 31};
       const egg = (w >>> 30) & 1, abilSlot = (w >>> 31) & 1;
+      const metLoc = data.getUint8(M + 1), origin = data.getUint16(M + 2, true);
       const sp = T.sp[speciesId] || ['#' + speciesId, 'MEDIUM_FAST'];
       const name = sp[0];
       const nk = key(name);
@@ -241,7 +242,8 @@
       const mv = [];
       for (const m of moves) { if (!m) continue; mv.push(moveName(m, nk, mv)); }
       const mon = {species: name, nickname: text(u8, off + 8, off + 18), level: lv, nature, ability: abil,
-        item: item ? (T.it[item] || '') : '', ivs, evs, moves: mv, exp, friendship: friend, egg: !!egg, move_ids: moves.filter(Boolean)};
+        item: item ? (T.it[item] || '') : '', ivs, evs, moves: mv, exp, friendship: friend, egg: !!egg, move_ids: moves.filter(Boolean),
+        met: metLoc, metLv: origin & 0x7F, ball: (origin >> 11) & 0xF};
       if (ek) {
         const b = ek.b; mon.stats = calcStats({hp: b[0], atk: b[1], def: b[2], spa: b[3], spd: b[4], spe: b[5]}, ivs, lv, nature);
       }
@@ -300,7 +302,14 @@
         const a = sec[1 + Math.floor(o / 0xF80)] + o % 0xF80;
         badges.push(!!((u8[a] >> (f & 7)) & 1));
       }
-      return {trainer, save_index: best[1], badges, party, boxes};
+      // trainer "beaten" flags: FLAG 0x500 + trainer id, same flag array as the badges
+      const beaten = [];
+      for (let id = 1; id < 864; id++) {
+        const f = 0x500 + id, o = 0x1270 + (f >> 3);
+        const a = sec[1 + Math.floor(o / 0xF80)] + o % 0xF80;
+        if ((u8[a] >> (f & 7)) & 1) beaten.push(id);
+      }
+      return {trainer, save_index: best[1], badges, party, boxes, beaten};
     }
     return {parse};
   }
@@ -319,53 +328,65 @@ const BADGE_TXT = ['No badge boosts', 'Badge: Atk', 'Badges: Atk Spe', 'Badges: 
 const RIVAL_FOR = {Treecko: ['Torchic', 'Combusken', 'Blaziken'], Torchic: ['Mudkip', 'Marshtomp', 'Swampert'], Mudkip: ['Treecko', 'Grovyle', 'Sceptile']};
 const STARTER_LINE = {Treecko: ['Treecko', 'Grovyle', 'Sceptile'], Torchic: ['Torchic', 'Combusken', 'Blaziken'], Mudkip: ['Mudkip', 'Marshtomp', 'Swampert']};
 const STATN = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'], STATK = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
-const LKEY = 'ekpocket.v1';
+const LKEY = 'ekpocket.v1', GKEY = 'ekpocket.gist';
+const clone = o => JSON.parse(JSON.stringify(o));
+const pick = (o, ks) => { const r = {}; for (const k of ks) r[k] = o[k]; return r; };
 
-let D, L, SAVP, toastT;
-const mem = {calc: null, needRender: false, afterClose: null};
+let D, L, SAVP, G = null, toastT;
+const mem = {calc: null, needRender: false, afterClose: null, showTrainer: false, encOpen: null, guideQ: '', compare: false};
 
-// ================= storage: on-device first, private cloud copy when the Claude app provides one
-const STATE_F = ['ti', 'tab', 'active', 'starter', 'deadBox', 'placed', 'lvOver', 'fainted', 'battle', 'dexQ', 'dexF', 'calcOpen'];
-const DEFAULTS = {v: 2, upd: 0, ti: 0, tab: 'battle', active: null, starter: 'auto', deadBox: 14, placed: false, lvOver: {}, fainted: {}, battle: {}, dexQ: '', dexF: 'all', calcOpen: null,
-  save: null, saveUpd: 0, plans: {}, planDel: {}, synced: false};
+// ================= storage: on this device first; Claude account copy (Claude app) or GitHub Gist (home-screen app) on top
+const STATE_F = ['ti', 'tab', 'active', 'starter', 'deadBox', 'placed', 'lvOver', 'fainted', 'battle', 'dexQ', 'dexF', 'calcOpen', 'run', 'runs', 'guideKey'];
+const DEFAULTS = {v: 3, upd: 0, ti: 0, tab: 'battle', active: null, starter: 'auto', deadBox: 14, placed: false, lvOver: {}, fainted: {}, battle: {}, dexQ: '', dexF: 'all', calcOpen: null,
+  run: null, runs: [], guideKey: '', save: null, saveUpd: 0, plans: {}, planDel: {}, synced: false};
 let localOK = true;
 function loadLocal() { try { const o = JSON.parse(localStorage.getItem(LKEY)); return o && typeof o === 'object' ? o : {}; } catch (e) { localOK = false; return {}; } }
-const st = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), loadLocal());
-for (const k of ['lvOver', 'fainted', 'battle', 'plans', 'planDel']) if (!st[k] || typeof st[k] !== 'object') st[k] = {};
+const st = Object.assign(clone(DEFAULTS), loadLocal());
+function fixShape() {
+  for (const k of ['lvOver', 'fainted', 'battle', 'plans', 'planDel']) if (!st[k] || typeof st[k] !== 'object' || Array.isArray(st[k])) st[k] = {};
+  if (!Array.isArray(st.runs)) st.runs = [];
+  if (!st.run || typeof st.run !== 'object') st.run = newRun();
+  for (const k of ['enc', 'beat', 'deaths']) if (!st.run[k] || typeof st.run[k] !== 'object') st.run[k] = {};
+  if (!Array.isArray(st.run.snaps)) st.run.snaps = [];
+}
+function newRun() { const t = Date.now(); return {id: t.toString(36), start: t, enc: {}, beat: {}, deaths: {}, snaps: [], upd: t}; }
+fixShape();
 let localT;
 function writeLocalNow() { clearTimeout(localT); try { localStorage.setItem(LKEY, JSON.stringify(st)); localOK = true; } catch (e) { localOK = false; } }
 function saveLocal() { clearTimeout(localT); localT = setTimeout(writeLocalNow, 120); }
-function touchState() { st.upd = Date.now(); saveLocal(); Sync.mark('state'); }
-function touchSave() { st.saveUpd = Date.now(); saveLocal(); Sync.mark('save'); }
-function touchPlan(n) { saveLocal(); Sync.mark('plan', n); }
-const pick = (o, ks) => { const r = {}; for (const k of ks) r[k] = o[k]; return r; };
-const clone = o => JSON.parse(JSON.stringify(o));
+function touchState() { st.upd = Date.now(); saveLocal(); Sync.mark('state'); Gist.changed(); }
+function touchRun() { st.run.upd = Date.now(); touchState(); }
+function touchSave() { st.saveUpd = Date.now(); saveLocal(); Sync.mark('save'); Gist.changed(); }
+function touchPlan(n) { saveLocal(); Sync.mark('plan', n); Gist.changed(); }
 
-const SYNC_TXT = {loading: 'Loading', saving: 'Saving', synced: 'Saved', local: 'On device', offline: 'Offline', error: 'Not saved'};
+const SYNC_TXT = {loading: 'Loading', saving: 'Saving', synced: 'Saved', local: 'On device', offline: 'Offline', error: 'Not saved', syncing: 'Syncing', setup: 'Set up sync', pending: 'Saved'};
 function setSync(s) {
   Sync.status = s;
   const b = $('#syncBtn'); if (!b) return;
   const shown = s === 'local' && !localOK ? 'error' : s;
-  b.className = 'pill sync s-' + shown; $('#syncLbl').textContent = SYNC_TXT[shown] || '';
+  b.className = 'pill sync s-' + shown; $('#syncLbl').textContent = shown === 'synced' && typeof Gist !== 'undefined' && Gist.on() ? 'Synced' : SYNC_TXT[shown] || '';
 }
 function syncHelp() {
+  if (Gist.on()) { Gist.syncNow(true); return; }
   const s = Sync.status;
   const m = s === 'synced' ? 'Everything is saved on this device and backed up to your Claude account.'
     : s === 'saving' ? 'Saving your latest change…'
     : s === 'loading' ? 'Fetching your saved progress from your Claude account. Your changes are kept on this device meanwhile.'
     : s === 'offline' ? "No connection. Changes are saved on this device and will back up when you're online."
-    : s === 'error' ? 'Your changes could not be saved here. Use Plans → Copy backup to keep them.'
-    : localOK ? 'Everything is saved on this device.' : 'This browser blocks storage. Use Plans → Copy backup.';
+    : s === 'error' ? 'Your changes could not be saved here. Use Run → Copy backup to keep them.'
+    : 'Saved on this device. To sync your iPhone and iPad, set up GitHub sync on the Run tab.';
   toast(m);
+  if (!Sync.refs && Gist.available()) { setTab('run', true); setTimeout(() => { const el = $('#syncCard'); if (el) el.scrollIntoView({block: 'start'}); }, 50); }
 }
 
+// ---- Claude account copy (only inside the Claude app, where window.claude exists)
 const Sync = {
   refs: null, seen: {}, dirty: {state: false, save: false}, dirtyPlans: new Set(), busy: {}, t: null, status: 'local', retry: 0, loadT: null,
-  mark(kind, n) { if (kind === 'plan') this.dirtyPlans.add(n); else this.dirty[kind] = true; if (this.refs) { if (this.status !== 'offline') setSync('saving'); this.schedule(900); } else setSync(this.status === 'loading' ? 'loading' : 'local'); },
+  mark(kind, n) { if (!this.refs) return; if (kind === 'plan') this.dirtyPlans.add(n); else this.dirty[kind] = true; if (this.status !== 'offline') setSync('saving'); this.schedule(900); },
   schedule(ms) { clearTimeout(this.t); this.t = setTimeout(() => this.flush(), ms); },
   flush() {
     if (!this.refs) return;
-    if (this.dirty.state && this.seen.state && !this.busy.state) this.write('state', this.refs.state, () => Object.assign({v: 2, upd: st.upd}, pick(st, STATE_F)));
+    if (this.dirty.state && this.seen.state && !this.busy.state) this.write('state', this.refs.state, () => Object.assign({v: 3, upd: st.upd}, pick(st, STATE_F)));
     if (this.dirty.save && this.seen.save && !this.busy.save && st.save) this.write('save', this.refs.save, () => ({upd: st.saveUpd, save: st.save}));
     if (this.seen.plans) for (const n of [...this.dirtyPlans]) { const id = 'p-' + key(n); if (!this.busy[id]) { this.dirtyPlans.delete(n); this.writePlan(n, id); } }
   },
@@ -394,7 +415,11 @@ const Sync = {
     this.retry++; setSync('offline');
   },
 };
-function remoteChanged() { if ($('#sheet').classList.contains('on')) mem.needRender = true; else if (D) rerender(); }
+function remoteChanged() {
+  fixShape();
+  if (!G && st.guideKey && D) unlockGuides(st.guideKey, true).then(ok => { if (ok && !$('#sheet').classList.contains('on')) rerender(); });
+  if ($('#sheet').classList.contains('on')) mem.needRender = true; else if (D) rerender();
+}
 function seenAll() {
   if (Sync.seen.state && Sync.seen.save && Sync.seen.plans) {
     clearTimeout(Sync.loadT);
@@ -410,8 +435,7 @@ function onRemoteState(s) {
     const r = s.data();
     if ((!st.synced && !Sync.seen.state) || (r.upd || 0) > st.upd) {
       for (const k of STATE_F) if (r[k] !== undefined) st[k] = clone(r[k]);
-      for (const k of ['lvOver', 'fainted', 'battle']) if (!st[k] || typeof st[k] !== 'object') st[k] = {};
-      st.upd = r.upd || 0; saveLocal(); remoteChanged();
+      st.upd = r.upd || 0; fixShape(); saveLocal(); remoteChanged();
     } else if ((r.upd || 0) < st.upd && fresh) Sync.dirty.state = true;
   } else if (st.upd) Sync.dirty.state = true;
   if (fresh && !Sync.seen.state) { Sync.seen.state = true; seenAll(); }
@@ -446,9 +470,8 @@ function onRemotePlans(q) {
   else if (fresh) Sync.schedule(300);
 }
 async function connectCloud() {
-  // the Claude app injects window.claude; a home-screen copy has none and stays on-device only
   for (let i = 0; i < 12 && !(window.claude && typeof window.claude.use === 'function'); i++) await new Promise(r => setTimeout(r, 250));
-  if (!window.claude || typeof window.claude.use !== 'function') { setSync('local'); return; }
+  if (!window.claude || typeof window.claude.use !== 'function') { if (!Gist.on()) setSync(Gist.available() ? 'local' : 'local'); return; }
   setSync('loading');
   Sync.loadT = setTimeout(() => { if (!(Sync.seen.state && Sync.seen.save && Sync.seen.plans)) setSync(Sync.refs ? 'offline' : 'local'); }, 10000);
   let db = null, user = null, uid = null;
@@ -464,17 +487,162 @@ async function connectCloud() {
   Sync.refs.save.onSnapshot(onRemoteSave, err);
   Sync.refs.plans.onSnapshot(onRemotePlans, err);
 }
-addEventListener('pagehide', () => { writeLocalNow(); Sync.flush(); });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { writeLocalNow(); Sync.flush(); } });
-addEventListener('online', () => { Sync.retry = 0; Sync.schedule(200); });
+addEventListener('pagehide', () => { writeLocalNow(); Sync.flush(); Gist.flushSoon(true); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { writeLocalNow(); Sync.flush(); Gist.flushSoon(true); }
+  else Gist.onVisible();
+});
+addEventListener('online', () => { Sync.retry = 0; Sync.schedule(200); Gist.onVisible(); });
 
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 3200); }
+function toast(t, ms) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), ms || 3200); }
+// ================= iPhone <-> iPad sync for the home-screen copy: one secret GitHub Gist holds everything
+// per-device view bits (tab, search box, open calc) never sync
+const STATE_G = STATE_F.filter(k => !['run', 'runs', 'tab', 'dexQ', 'dexF', 'calcOpen'].includes(k));
+const isBeat = v => typeof v === 'number' && v > 0;
+// stable JSON (sorted keys) so two devices never disagree just on key order
+const canon = o => JSON.stringify(o, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce((a, x) => (a[x] = v[x], a), {}) : v);
+function runHasContent(r) { return r && (Object.keys(r.enc || {}).length || Object.values(r.beat || {}).some(isBeat) || (r.snaps || []).length); }
+function mergeRun(a, b) {
+  if (!a) return clone(b); if (!b) return clone(a);
+  const r = clone(a);
+  for (const k of ['enc', 'beat', 'deaths']) r[k] = r[k] || {};
+  for (const [k, v] of Object.entries(b.enc || {})) if (!r.enc[k] || (v.upd || 0) > (r.enc[k].upd || 0)) r.enc[k] = clone(v);
+  for (const [k, v] of Object.entries(b.beat || {})) if (!(k in r.beat) || Math.abs(v) > Math.abs(r.beat[k])) r.beat[k] = v;
+  for (const [k, v] of Object.entries(b.deaths || {})) if (!r.deaths[k]) r.deaths[k] = clone(v);
+  const ts = new Set((r.snaps || []).map(s => s.ts));
+  r.snaps = (r.snaps || []).concat((b.snaps || []).filter(s => !ts.has(s.ts)).map(clone)).sort((x, y) => x.ts - y.ts);
+  if (b.ended && !r.ended) r.ended = clone(b.ended);
+  if ((b.upd || 0) > (a.upd || 0)) for (const k of ['starter', 'name', 'ended']) if (b[k] !== undefined) r[k] = clone(b[k]);
+  r.upd = Math.max(a.upd || 0, b.upd || 0);
+  return r;
+}
+function payload() {
+  return {v: 3, state: Object.assign({upd: st.upd}, pick(st, STATE_G)), save: {upd: st.saveUpd || 0, save: st.save},
+    plans: st.plans, planDel: st.planDel, run: st.run, runs: st.runs};
+}
+function mergePayload(L, R) {
+  if (!R || !R.state) return clone(L);
+  const M = {v: 3};
+  const empty = P => !((P.save || {}).save) && !runHasContent(P.run) && !(P.runs || []).length && !Object.keys(P.plans || {}).length && !(P.state || {}).placed;
+  const lE = empty(L), rE = empty(R);
+  // a device with nothing on it yet always takes the other device's progress, however recently it was opened
+  const useR = lE !== rE ? lE : (R.state.upd || 0) > (L.state.upd || 0);
+  M.state = clone(useR ? R.state : L.state);
+  const other = useR ? L.state : R.state;
+  if (!M.state.guideKey && other.guideKey) M.state.guideKey = other.guideKey;
+  M.save = ((R.save || {}).upd || 0) > ((L.save || {}).upd || 0) ? clone(R.save) : clone(L.save);
+  M.plans = {}; M.planDel = {};
+  const names = new Set([L.plans, R.plans, L.planDel, R.planDel].flatMap(o => Object.keys(o || {})));
+  for (const n of names) {
+    const c = [[((L.plans || {})[n] || {}).upd || 0, (L.plans || {})[n]], [((R.plans || {})[n] || {}).upd || 0, (R.plans || {})[n]],
+      [(L.planDel || {})[n] || 0, null], [(R.planDel || {})[n] || 0, null]].sort((a, b) => b[0] - a[0])[0];
+    if (c[1]) M.plans[n] = clone(c[1]); else M.planDel[n] = c[0];
+  }
+  const runs = {};
+  for (const r of [...(L.runs || []), ...(R.runs || [])]) runs[r.id] = runs[r.id] ? mergeRun(runs[r.id], r) : clone(r);
+  // a run that either device has ended can't be the current one
+  const live = [L.run, R.run].filter(r => r && !runs[r.id]);
+  for (const r of [L.run, R.run]) if (r && runs[r.id]) runs[r.id] = mergeRun(runs[r.id], Object.assign(clone(r), {ended: runs[r.id].ended}));
+  let cur;
+  if (!live.length) cur = newRun();
+  else if (live.length === 1 || live[0].id === live[1].id) cur = live.length === 1 ? clone(live[0]) : mergeRun(live[0], live[1]);
+  else {
+    const [a, b] = live, ca = runHasContent(a), cb = runHasContent(b);
+    if (ca && cb) { // same nuzlocke tracked on both devices before they were linked: combine, keep the older id
+      const [o, y] = a.start <= b.start ? [a, b] : [b, a];
+      cur = mergeRun(o, y); cur.id = o.id; cur.start = o.start;
+    } else cur = clone(cb && !ca ? b : ca && !cb ? a : (a.start <= b.start ? a : b));
+  }
+  if (runs[cur.id]) delete runs[cur.id];
+  M.run = cur; M.runs = Object.values(runs).sort((x, y) => x.start - y.start);
+  return M;
+}
+function applyPayload(M) {
+  st.upd = M.state.upd || 0;
+  for (const k of STATE_G) if (M.state[k] !== undefined) st[k] = clone(M.state[k]);
+  st.save = M.save ? clone(M.save.save) : st.save; st.saveUpd = M.save ? M.save.upd : st.saveUpd;
+  st.plans = clone(M.plans); st.planDel = clone(M.planDel); st.run = clone(M.run); st.runs = clone(M.runs);
+  fixShape(); writeLocalNow();
+}
 
+const Gist = {
+  cfg: (() => { try { return JSON.parse(localStorage.getItem(GKEY)) || {}; } catch (e) { return {}; } })(),
+  busy: false, pend: false, last: 0, dt: null, iv: null, err: '',
+  available() { return /github\.io$|^localhost$|^127\./.test(location.hostname) && typeof fetch === 'function'; },
+  on() { return !!(this.cfg.token && this.available()); },
+  store() { try { localStorage.setItem(GKEY, JSON.stringify(this.cfg)); } catch (e) {} },
+  async api(path, opts = {}) {
+    const h = {Authorization: 'Bearer ' + this.cfg.token, Accept: 'application/vnd.github+json'};
+    if (opts.body) h['Content-Type'] = 'application/json';
+    const r = await fetch('https://api.github.com' + path, Object.assign({}, opts, {headers: h, cache: 'no-store'}));
+    if (!r.ok) { const e = new Error('GitHub said ' + r.status); e.status = r.status; throw e; }
+    return r.json();
+  },
+  async read() {
+    const g = await this.api('/gists/' + this.cfg.id);
+    const f = g.files && g.files['ekpocket.json']; if (!f) return null;
+    let txt = f.content;
+    if (f.truncated && f.raw_url) txt = await (await fetch(f.raw_url, {cache: 'no-store'})).text();
+    try { return JSON.parse(txt); } catch (e) { return null; }
+  },
+  async connect(token) {
+    this.cfg = {token: token.trim()}; this.err = '';
+    try {
+      const list = await this.api('/gists?per_page=100');
+      const g = list.find(x => (x.description || '').startsWith('EK Pocket sync'));
+      if (g) this.cfg.id = g.id;
+      else {
+        const made = await this.api('/gists', {method: 'POST', body: JSON.stringify({description: 'EK Pocket sync (used by the EK Pocket app, do not edit)', public: false, files: {'ekpocket.json': {content: JSON.stringify(payload())}}})});
+        this.cfg.id = made.id;
+      }
+      this.store(); this.start(); await this.syncNow(true);
+      return true;
+    } catch (e) {
+      this.err = e.status === 401 ? 'GitHub rejected that token. Check it was copied in full and has the gist box ticked.' : e.status === 403 ? 'GitHub refused (the token needs the gist permission).' : "Couldn't reach GitHub. Check your connection and try again.";
+      this.cfg = {}; this.store(); return false;
+    }
+  },
+  disconnect() { this.cfg = {}; this.store(); clearInterval(this.iv); setSync('local'); },
+  async syncNow(manual) {
+    if (!this.on()) return;
+    if (this.busy) { this.again = true; return; }
+    if (navigator.onLine === false) { setSync('offline'); if (manual) toast("You're offline. Everything is saved on this device and will sync when you're back online."); return; }
+    this.busy = true; this.pend = false; setSync('syncing');
+    try {
+      const R = await this.read();
+      const L = payload();
+      const M = mergePayload(L, R);
+      const mj = canon(M);
+      const localChanged = mj !== canon(L);
+      if (localChanged) { applyPayload(M); remoteChanged(); }
+      if (!R || mj !== canon(R)) await this.api('/gists/' + this.cfg.id, {method: 'PATCH', body: JSON.stringify({files: {'ekpocket.json': {content: mj}}})});
+      this.last = Date.now(); this.cfg.last = this.last; this.store(); this.err = '';
+      setSync('synced');
+      if (manual) toast(localChanged ? 'Synced: pulled changes from your other device.' : 'Synced. Your other device gets these changes next time it syncs.');
+    } catch (e) {
+      this.err = e.status === 401 ? 'Your GitHub token stopped working. Reconnect sync on the Run tab.' : e.status === 404 ? 'The sync gist was deleted. Reconnect sync on the Run tab.' : 'Sync failed. It will try again shortly.';
+      setSync(e.status ? 'error' : 'offline');
+      if (manual) toast(this.err);
+    }
+    this.busy = false;
+    if (this.again) { this.again = false; setTimeout(() => this.syncNow(), 500); }
+    if ($('#syncCard') && st.tab === 'run') drawSyncCard();
+  },
+  changed() { if (!this.on()) return; this.pend = true; if (!this.busy && navigator.onLine !== false) setSync('pending'); clearTimeout(this.dt); this.dt = setTimeout(() => this.syncNow(), 20000); },
+  flushSoon() { if (this.on() && this.pend) this.syncNow(); },
+  onVisible() { if (this.on() && Date.now() - this.last > 45000) this.syncNow(); },
+  start() {
+    if (!this.on()) return;
+    clearInterval(this.iv);
+    this.iv = setInterval(() => { if (document.visibilityState === 'visible') this.syncNow(); }, 180000);
+  },
+};
 // ================= data helpers
-let NUM = {}, CALCN = {}, MOVEN = {}, FAM = {}, LEADERS = [];
+let NUM = {}, CALCN = {}, MOVEN = {}, FAM = {}, LEADERS = [], DEXKEY = {}, TIDX = {}, EVO = {};
+let TPOS = {}, TL = [], FIRST_POS = {}, AREA_ENC = {}, MET_NAME = {}, MET_SPECIES = {}, AREA_TR = {};
 function indexData() {
   for (const [n, s] of Object.entries(D.species)) { if (s.n) NUM[key(n)] = s.n; CALCN[key(n)] = n; }
-  for (const n of D.dexOrder) NUM[key(n)] = D.dex[n].num;
+  for (const n of D.dexOrder) { NUM[key(n)] = D.dex[n].num; DEXKEY[key(n)] = n; }
   NUM.deoxysattack = NUM.deoxysdefense = NUM.deoxysspeed = 386;
   for (const n of Object.keys(D.moves)) MOVEN[key(n)] = n;
   Object.assign(MOVEN, {faintattack: 'Feint Attack', hijumpkick: 'High Jump Kick', smellingsalt: 'Smelling Salts', xscissors: 'X-Scissor', vicegrip: 'Vise Grip'});
@@ -482,17 +650,35 @@ function indexData() {
   const find = k => parent[k] && parent[k] !== k ? (parent[k] = find(parent[k])) : k;
   for (const n of D.dexOrder) for (const e of D.dex[n].evo) {
     const m = e.match(/volves? into (\S+(?: \S+)?) (?:at|via|if|with|when|by)/i) || e.match(/volves? into ([A-Z][\w.'’-]+)/);
-    if (m) { const a = find(key(n)), b = find(key(m[1])); if (a !== b) parent[b] = a; }
+    if (m) {
+      const to = DEXKEY[key(m[1])] || DEXKEY[key(m[1].split(' ')[0])];
+      if (to) { (EVO[n] = EVO[n] || []).push({to, txt: e, lv: +((e.match(/level (\d+)/i) || [])[1] || 0)}); const a = find(key(n)), b = find(key(to)); if (a !== b) parent[b] = a; }
+    }
   }
   for (const n of D.dexOrder) FAM[key(n)] = find(key(n));
-  D.trainers.forEach((t, i) => { if (/^Leaders? /.test(t.n) && !/#1 /.test(t.n)) LEADERS.push(i); });
+  D.trainers.forEach((t, i) => { TIDX[t.n] = i; if (/^Leaders? /.test(t.n) && !/#1 /.test(t.n)) LEADERS.push(i); });
+  TL = D.tl;
+  TL.forEach((e, p) => { if (e.k === 't') { TPOS[e.i] = p; (AREA_TR[e.a] = AREA_TR[e.a] || []).push(e.i); } if (e.k === 'e' && FIRST_POS[e.m] == null) FIRST_POS[e.m] = p; });
+  D.splits.forEach(s => s.pos = TPOS[s.leader]);
+  D.areas.forEach((a, i) => {
+    if (!a.enc && !a.gifts) return;
+    (AREA_ENC[a.met] = AREA_ENC[a.met] || []).push(i);
+    if (!MET_NAME[a.met]) MET_NAME[a.met] = a.n.replace(/\s*\((South|North|Optional)\)/, '');
+  });
+  for (const m in AREA_ENC) {
+    const sp = [];
+    for (const ai of AREA_ENC[m]) { for (const [, , list] of D.areas[ai].enc || []) for (const [, s] of list) sp.push(normSp(s)); for (const [, s] of D.areas[ai].gifts || []) sp.push(normSp(s)); }
+    MET_SPECIES[m] = [...new Set(sp)];
+  }
 }
+const titleCase = s => s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s-])\w/g, c => c.toUpperCase()) : s;
+function normSp(s) { const t = titleCase(String(s).trim()); return DEXKEY[key(t.replace(/\((m|f)\)/i, (x, g) => g))] || DEXKEY[key(t)] || t; }
 const numOf = n => NUM[key(n)] || NUM[key(String(n).replace(/\(.*?\)/, ''))] || 0;
 const calcName = n => CALCN[key(n)] || n;
 const mvName = n => MOVEN[key(String(n).replace(/[*?]$/, ''))] || String(n).replace(/[*?]$/, '');
 const mvInfo = n => D.moves[mvName(n)] || null;
 const typesOf = n => (D.species[calcName(n)] || {}).t || ['???'];
-const titleCase = s => s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s-])\w/g, c => c.toUpperCase()) : s;
+const famOf = sp => FAM[key(normSp(sp))] || key(sp);
 
 function spr(name, px = 64, cls = '') {
   const n = typeof name === 'number' ? name : numOf(name);
@@ -526,7 +712,6 @@ function statsOf(x) {
   const e = D.sav.ek[key(m.species)]; if (!e) return m.stats;
   const b = e.b; return window.EKSav.calcStats({hp: b[0], atk: b[1], def: b[2], spa: b[3], spd: b[4], spe: b[5]}, m.ivs, lv, m.nature);
 }
-// per-fight battle state: HP, status and boosts for each mon, plus field
 function bat(t, create) {
   let b = st.battle[t.n];
   if (!b && create) b = st.battle[t.n] = {me: {}, foe: {}, f: {}};
@@ -553,11 +738,11 @@ function fieldOf(t) {
   return {weather: f.weather != null ? (f.weather || undefined) : t.w, badges: t.b, doubles: !!t.d, myReflect: !!f.myRef, myLightScreen: !!f.myLS, foeReflect: !!f.foeRef, foeLightScreen: !!f.foeLS};
 }
 function hpFrac(x, t) {
-  const o = meInput(x, t); const st0 = statsOf(x); const mx = st0 ? st0.hp : 1;
+  const o = meInput(x, t); const s0 = statsOf(x); const mx = s0 ? s0.hp : 1;
   return o.curHP != null ? Math.max(0, Math.min(1, o.curHP / mx)) : 1;
 }
 
-// ================= trainers
+// ================= trainers, splits, progress
 function starterPick() {
   if (st.starter !== 'auto') return st.starter;
   const all = myMons().map(x => x.m.species);
@@ -570,29 +755,234 @@ function visible(i) {
   if (!m || !sp || m[1] === 'Tag') return true;
   return RIVAL_FOR[sp].includes(m[1]);
 }
-function step(dir) {
-  let i = st.ti;
-  do { i += dir; } while (i >= 0 && i < D.trainers.length && !visible(i));
-  if (i < 0 || i >= D.trainers.length) return;
-  st.ti = i; touchState(); renderBattle(); window.scrollTo({top: 0});
+// trainers in game (timeline) order
+let ORDER = null;
+const order = () => ORDER || (ORDER = TL.filter(e => e.k === 't').map(e => e.i));
+function nextVisible(i, dir) {
+  const o = order(); let p = o.indexOf(i);
+  do { p += dir; } while (p >= 0 && p < o.length && !visible(o[p]));
+  return p >= 0 && p < o.length ? o[p] : null;
 }
+function splitIdx(i) { const p = TPOS[i]; const k = D.splits.findIndex(s => s.pos >= p); return k < 0 ? D.splits.length - 1 : k; }
+function splitTrainers(k) {
+  const lo = k ? D.splits[k - 1].pos : -1, hi = D.splits[k].pos;
+  return order().filter(i => TPOS[i] > lo && TPOS[i] <= hi && visible(i));
+}
+const beaten = n => isBeat(st.run.beat[n]);
 function capFor(i) {
-  const li = LEADERS.find(x => x >= i); if (li == null) return null;
+  const li = LEADERS.find(x => TPOS[x] >= TPOS[i]); if (li == null) return null;
   const n = key(D.trainers[li].n.replace(/^Leaders? (#\d )?/, ''));
   const c = D.caps.find(([nm]) => n.includes(key(nm)) || key(nm).includes(n));
   return c ? {cap: c[1], who: c[0]} : {cap: null, who: D.trainers[li].n.replace(/^Leaders? (#\d )?/, '')};
 }
 function badgesOf(s) { return s && s.badges ? s.badges.filter(Boolean).length : null; }
 function placeAtProgress() {
-  const nb = badgesOf(st.save); if (nb == null) return;
-  st.ti = nb === 0 ? 0 : Math.min(D.trainers.length - 1, (LEADERS[nb - 1] != null ? LEADERS[nb - 1] : D.trainers.length - 2) + 1);
-  while (st.ti < D.trainers.length - 1 && !visible(st.ti)) st.ti++;
+  // first unbeaten trainer after the furthest one you've beaten, but never past the next gym your badges allow
+  const nb = badgesOf(st.save);
+  const o = order();
+  let far = -1;
+  o.forEach((i, j) => { if (beaten(D.trainers[i].n)) far = j; });
+  if (nb != null) {
+    const prevLeader = nb > 0 && LEADERS[nb - 1] != null ? o.indexOf(LEADERS[nb - 1]) : -1;
+    far = Math.max(far, prevLeader);
+    const nextLeader = LEADERS[nb] != null ? o.indexOf(LEADERS[nb]) : o.length - 1;
+    far = Math.min(far, nextLeader - 1);
+  }
+  let j = far + 1;
+  while (j < o.length - 1 && (!visible(o[j]) || beaten(D.trainers[o[j]].n))) j++;
+  st.ti = o[Math.min(j, o.length - 1)];
 }
 
-// ================= battle view
+// ================= encounters (one per met location; delayed ones come back when you revisit)
+const encOf = m => st.run.enc[m];
+function lastBeatenPosBefore(p) {
+  let best = -1;
+  for (const [n, v] of Object.entries(st.run.beat)) if (isBeat(v)) { const i = TIDX[n]; if (i != null && TPOS[i] < p && TPOS[i] > best) best = TPOS[i]; }
+  return best;
+}
+function pendingEnc(ti) {
+  const p = TPOS[ti];
+  let prevT = -1; for (let q = p - 1; q >= 0; q--) if (TL[q].k === 't') { prevT = q; break; }
+  // only what opened up since the trainer before this one is "new"; anything older is an unlogged earlier encounter
+  const from = Math.max(lastBeatenPosBefore(p), prevT);
+  const list = [], seen = new Set();
+  for (let q = from + 1; q < p; q++) {
+    const e = TL[q]; if (e.k !== 'e' || seen.has(e.m)) continue;
+    const r = encOf(e.m);
+    if (!r && FIRST_POS[e.m] === q) { list.push({m: e.m, q, again: false}); seen.add(e.m); }
+    else if (r && r.s === 'delayed' && FIRST_POS[e.m] !== q) { list.push({m: e.m, q, again: true}); seen.add(e.m); }
+  }
+  const earlier = Object.keys(FIRST_POS).filter(m => FIRST_POS[m] <= from && !encOf(m));
+  return {list, earlier};
+}
+function ownedFams() {
+  const f = new Set();
+  for (const x of myMons()) f.add(famOf(x.m.species));
+  for (const r of Object.values(st.run.enc)) if (r.mon) f.add(famOf(r.mon));
+  return f;
+}
+function setEnc(m, s, mon, extra) {
+  st.run.enc[m] = Object.assign({s, upd: Date.now(), at: D.trainers[st.ti].n}, mon ? {mon} : {}, extra || {});
+  touchRun();
+}
+
+// ================= tips written from the data (always available, even when guides are locked)
+const ITEM_TIP = {'Quick Claw': 'can move first about 1 time in 5', 'BrightPowder': 'makes your moves miss ~10% more', 'Lax Incense': 'acts like BrightPowder (~10% more misses)',
+  'Focus Band': '~10% chance to hang on at 1 HP', "King's Rock": 'its hits can flinch (~10%)', 'Scope Lens': 'raised crit rate', 'Choice Band': '1.5x Attack but locked into one move',
+  'Leftovers': 'heals 1/16 a turn', 'Shell Bell': 'heals off damage it deals', 'Sitrus Berry': 'heals 30 HP once below half', 'Lum Berry': 'cures its first status',
+  'Chesto Berry': 'wakes up once', 'Liechi Berry': '+1 Atk at 1/4 HP, finish it in one hit', 'Salac Berry': '+1 Spe at 1/4 HP', 'Petaya Berry': '+1 SpA at 1/4 HP',
+  'Ganlon Berry': '+1 Def at 1/4 HP', 'Apicot Berry': '+1 SpD at 1/4 HP', 'White Herb': 'undoes its first stat drop (e.g. Intimidate)', 'Thick Club': 'doubles its Attack', 'Light Ball': 'doubles its SpA',
+  'Macho Brace': 'halves its Speed', 'Soul Dew': '1.5x SpA and SpD', 'DeepSeaTooth': 'doubles its SpA', 'DeepSeaScale': 'doubles its SpD'};
+const MOVE_TIP = {
+  boom: [['Explosion', 'Self-Destruct'], 'can explode: more likely the lower its HP; leave it till last and it can\'t (video guide)'],
+  prio: [['Quick Attack', 'Extreme Speed', 'ExtremeSpeed', 'Mach Punch', 'Shadow Sneak', 'Ice Shard', 'Fake Out'], 'has priority: the AI always uses it if it sees a kill'],
+  slow: [['Thunder Wave', 'Rock Tomb', 'Icy Wind', 'Glare', 'Stun Spore', 'Mud Shot', 'Scary Face', 'String Shot', 'Cotton Spore'], 'speed control: if you\'re faster it nearly always uses this first'],
+  sleep: [['Hypnosis', 'Sleep Powder', 'Spore', 'Sing', 'Lovely Kiss', 'GrassWhistle', 'Grasswhistle', 'Yawn'], 'sleep: Chesto/Lum Berry helps'],
+  burn: [['Will-O-Wisp'], 'burns physical attackers: Rawst/Lum'],
+  setup: [['Swords Dance', 'Dragon Dance', 'Calm Mind', 'Bulk Up', 'Belly Drum', 'Curse', 'Agility', 'Growth', 'Tail Glow', 'Cosmic Power'], 'can set up: don\'t give it free turns'],
+  bounce: [['Counter', 'Mirror Coat'], 'reflects damage back if it survives'],
+  trap: [['Mean Look', 'Block', 'Spider Web'], 'traps you in'],
+  perish: [['Perish Song', 'Destiny Bond'], 'can take you down with it'],
+  heal: [['Recover', 'Softboiled', 'Slack Off', 'Milk Drink', 'Rest', 'Moonlight', 'Morning Sun', 'Synthesis'], 'heals: ~50% if it\'s slower (video guide)'],
+  fixed: [['Endeavor', 'Super Fang', 'Seismic Toss', 'Night Shade', 'Dragon Rage', 'SonicBoom'], 'fixed damage ignores your bulk'],
+  ohko: [['Sheer Cold', 'Guillotine', 'Horn Drill'], 'OHKO move'],
+  swap: [['Skill Swap', 'Trick', 'Encore', 'Baton Pass'], 'tricky support move'],
+};
+const ABIL_TIP = {'Arena Trap': 'traps grounded mons', 'Shadow Tag': 'you can\'t switch out', 'Magnet Pull': 'traps Steel types', 'Intimidate': '-1 Atk when it comes in',
+  'Wonder Guard': 'only super-effective hits land', 'Speed Boost': '+1 Spe every turn', 'Huge Power': 'double Attack', 'Pure Power': 'double Attack', 'Guts': 'stronger if statused',
+  'Truant': 'acts every other turn', 'Static': 'contact can paralyse', 'Flame Body': 'contact can burn', 'Effect Spore': 'contact can status', 'Rough Skin': 'contact hurts you',
+  'Volt Absorb': 'Electric moves heal it', 'Water Absorb': 'Water moves heal it', 'Flash Fire': 'immune to Fire', 'Levitate': 'immune to Ground', 'Synchronize': 'passes status back',
+  'Drizzle': 'sets rain', 'Drought': 'sets sun', 'Sand Stream': 'sets sand', 'Shell Armor': 'no crits', 'Battle Armor': 'no crits', 'Thick Fat': 'halves Fire/Ice'};
+const ALL_TYPES = ['Normal', 'Fire', 'Water', 'Electric', 'Grass', 'Ice', 'Fighting', 'Poison', 'Ground', 'Flying', 'Psychic', 'Bug', 'Rock', 'Ghost', 'Dragon', 'Dark', 'Steel'];
+function weakTo(sp) { const ty = typesOf(sp); return ALL_TYPES.filter(a => L.eff(a, ty) > 1).map(a => L.eff(a, ty) > 2 ? a + ' x4' : a); }
+function tipsFor(t) {
+  const out = [];
+  const lead = t.m[0], f = fieldOf(t);
+  out.push({k: 'lead', x: `Lead ${lead.s} Lv${lead.l}${t.d && t.m[1] ? ` + ${t.m[1].s}` : ''}. ${lead.s} is weak to ${weakTo(lead.s).join(', ') || 'nothing'}.`});
+  if (f.weather === 'Sun') out.push({k: 'field', x: 'Permanent sun: Fire 1.5x, Water 0.5x, Chlorophyll doubles speed. Solar Beam AI quirk applies (see Guides).'});
+  if (f.weather === 'Rain') out.push({k: 'field', x: 'Permanent rain: Water 1.5x, Fire 0.5x, Swift Swim doubles speed, Thunder never misses.'});
+  if (f.weather === 'Sand') out.push({k: 'field', x: 'Sandstorm: chip damage each turn to anything not Rock, Ground or Steel.'});
+  if (t.d) {
+    out.push({k: 'field', x: 'Double battle: spread moves hit both foes. Watch partner combos.'});
+    const air = t.m.some(m => typesOf(m.s).includes('Flying') || m.a === 'Levitate');
+    const eq = t.m.filter(m => m.m.some(x => ['Earthquake', 'Magnitude', 'Surf', 'Explosion', 'Self-Destruct'].includes(x)));
+    if (air && eq.length) out.push({k: 'field', x: `${eq.map(m => m.s).join(', ')} gets extra weight on spread moves next to a Flying/Levitate partner (AI rule).`});
+  }
+  if (t.ai === 11 || t.ai === 15) out.push({k: 'ai', x: 'Set-up AI: expect boosts or status on turn 1.'});
+  if (t.ai === 23) out.push({k: 'ai', x: 'Risky AI: gambles on risky moves (Explosion, OHKO moves) far more than usual.'});
+  for (const m of t.m) {
+    const bits = [];
+    if (m.i && ITEM_TIP[m.i]) bits.push(`@${m.i}: ${ITEM_TIP[m.i]}`);
+    if (m.a && ABIL_TIP[m.a]) bits.push(`${m.a}: ${ABIL_TIP[m.a]}`);
+    for (const [moves, tip] of Object.values(MOVE_TIP)) { const hit = m.m.filter(x => moves.includes(x)); if (hit.length) bits.push(`${hit.join('/')}: ${tip}`); }
+    if (f.weather === 'Sun' && m.m.includes('Solar Beam')) bits.push('Solar Beam in sun fires in one turn');
+    if (bits.length) out.push({k: 'mon', s: m.s, x: bits.join(' · ')});
+  }
+  const me = activeMon();
+  if (me) {
+    try {
+      const sMe = L.speedOf(L.mkMon(meInput(me, t)), t.b >= 2, f.weather);
+      const faster = t.m.filter((m, j) => L.speedOf(L.mkMon(foeInput(m, t, j)), false, f.weather) > sMe).map(m => m.s);
+      out.push({k: 'speed', x: faster.length ? `Faster than your ${label(me.m)} (${sMe} Spe): ${faster.join(', ')}.` : `Your ${label(me.m)} (${sMe} Spe) outspeeds their whole team.`});
+    } catch (e) {}
+  }
+  const xp = t.m.reduce((a, m) => a + m.x, 0);
+  const cap = capFor(TIDX[t.n]);
+  out.push({k: 'exp', x: `Worth +${xp.toLocaleString()} EXP${cap && cap.cap ? `; cap for ${cap.who} is ${cap.cap}` : ''}.`});
+  if (out.filter(o => o.k === 'mon').length === 0) out.splice(1, 0, {k: 'note', x: 'Nothing tricky on this team: no dangerous items, priority, booms or traps. Play the type matchups and watch the EXP.'});
+  return out;
+}
+// ================= battle tab: a checklist of encounters and trainers in game order
 function koShort(t) { return String(t || '').replace('guaranteed ', '').replace(' chance to ', ' ').replace('possible ', '').replace(' after Sitrus Berry recovery', ' (Sitrus)').replace(' after Leftovers recovery', ' (Lefties)'); }
+function step(dir) {
+  const n = nextVisible(st.ti, dir); if (n == null) return;
+  st.ti = n; mem.showTrainer = false; mem.encOpen = null; touchState(); renderBattle(); window.scrollTo({top: 0});
+}
+function beatToggle() {
+  const t = D.trainers[st.ti]; const was = beaten(t.n);
+  st.run.beat[t.n] = was ? -Date.now() : Date.now(); touchRun();
+  if (!was) {
+    const n = nextVisible(st.ti, 1);
+    toast(`Beat ${t.n}` + (n != null ? '' : ' · that was the last trainer!'));
+    if (n != null) { st.ti = n; mem.showTrainer = false; touchState(); }
+  }
+  renderBattle(); window.scrollTo({top: 0});
+}
+function splitBar() {
+  const k = splitIdx(st.ti), tr = splitTrainers(k), done = tr.filter(i => beaten(D.trainers[i].n)).length;
+  const cap = capFor(st.ti);
+  return `<button class="split" data-act="pick" aria-label="All trainers by split"><span class="sl"><b>${esc(D.splits[k].n)} split</b> · ${tr.length - done} of ${tr.length} left${cap && cap.cap ? ` · cap ${cap.cap}` : ''}</span><span class="sbar"><i style="width:${tr.length ? Math.round(100 * done / tr.length) : 0}%"></i></span></button>`;
+}
+function guidePicks(m) {
+  const s = new Set(); if (!G || !G.enc[m]) return s;
+  const txt = G.enc[m].map(x => [].concat(x.x).join(' ')).join(' ');
+  for (const sp of MET_SPECIES[m] || []) if (new RegExp('\\b' + sp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(txt)) s.add(sp);
+  return s;
+}
+function encChip(s, p, own, picks, m) {
+  const sp = normSp(s), dupe = own.has(famOf(sp)), pk = picks.has(sp);
+  return `<button class="ec${dupe ? ' dupe' : ''}${pk ? ' pick' : ''}" data-encpick="${esc(sp)}" data-m="${esc(m)}">${spr(sp, 40)}<span>${esc(sp)}</span><span class="p">${esc(p)}</span>${dupe ? '<span class="dt">dupe</span>' : pk ? '<span class="dt g">guide</span>' : ''}</button>`;
+}
+function encNotes(m) {
+  const out = [];
+  for (const ai of AREA_ENC[m]) {
+    for (const n of D.areas[ai].no || []) out.push(n);
+    for (const e of TL) if (e.k === 'n' && e.a === ai && /encounter|delay|fish|rod/i.test(e.t)) out.push(e.t);
+  }
+  return [...new Set(out)];
+}
+function encCard(e) {
+  const m = e.m, own = ownedFams(), picks = guidePicks(m);
+  let rows = ''; const sigs = new Set();
+  for (const ai of AREA_ENC[m]) {
+    const a = D.areas[ai];
+    for (const [mth, lv, list] of a.enc || []) {
+      const sig = mth + lv + JSON.stringify(list); if (sigs.has(sig)) continue; sigs.add(sig);
+      rows += `<div class="em"><div class="emh">${esc(mth)} <span class="mut">Lv ${esc(lv)}${a.n.replace(/\s*\((South|North)\)/, '') !== MET_NAME[m] ? ' · ' + esc(a.n) : ''}</span></div><div class="encg">${list.map(([p, s]) => encChip(s, p + '%', own, picks, m)).join('')}</div></div>`;
+    }
+    for (const [lv, s] of a.gifts || []) rows += `<div class="em"><div class="emh">Gift <span class="mut">${esc(/^\d+$/.test(lv) ? 'Lv ' + lv : lv)}</span></div><div class="encg">${encChip(s, 'gift', own, picks, m)}</div></div>`;
+  }
+  const notes = encNotes(m);
+  const gs = G && G.enc[m] ? G.enc[m] : null;
+  const r = encOf(m);
+  let act;
+  if (mem.encOpen === m) {
+    const opts = (MET_SPECIES[m] || []).concat(D.dexOrder.filter(x => !(MET_SPECIES[m] || []).includes(x)));
+    act = `<div class="ein"><input type="text" id="encIn" list="encDl" placeholder="Which Pokémon did you get?" value="${esc(mem.encVal || '')}" autocomplete="off" autocapitalize="words"><datalist id="encDl">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist>
+      <div class="row"><button class="btn pri grow" data-act="enc-save" data-m="${esc(m)}">Log catch</button><button class="btn" data-act="enc-cancel">Cancel</button></div></div>`;
+  } else {
+    act = `<div class="eact"><button class="btn pri" data-act="enc-caught" data-m="${esc(m)}">Caught…</button><button class="btn" data-act="enc-delay" data-m="${esc(m)}">${r && r.s === 'delayed' ? 'Still delaying' : 'Delay'}</button><button class="btn" data-act="enc-missed" data-m="${esc(m)}">Missed</button></div>`;
+  }
+  return `<section class="enc-card" id="enc-${esc(m)}">
+    <div class="ech"><span class="tag${e.again ? ' again' : ''}">${e.again ? 'Delayed encounter' : 'New encounter'}</span><b>${esc(MET_NAME[m])}</b></div>
+    ${e.again ? `<p class="mut sm">You delayed this one and you're back here now.</p>` : ''}
+    ${rows}
+    ${notes.length ? `<div class="enote">${notes.map(n => `<div>• ${esc(n)} <span class="src">EK docs</span></div>`).join('')}</div>` : ''}
+    ${gs ? `<details class="gd"><summary>Guide tips (${gs.length})</summary>${gs.map(g => `<div class="gq"><span class="src">${g.src === 'aubs' ? "Aubs' guide" : 'Video guide'} · ${esc(g.t)}</span>${[].concat(g.x).map(p => `<p>${esc(p)}</p>`).join('')}</div>`).join('')}</details>` : (G ? '' : `<p class="mut sm">Unlock the guides on the Guides tab to see their advice here.</p>`)}
+    <p class="mut sm">Tap a Pokémon to log it. Gold = picked out by the guides, grey = dupe.</p>
+    ${act}</section>`;
+}
+function delayedChip() {
+  const d = Object.entries(st.run.enc).filter(([, r]) => r.s === 'delayed');
+  if (!d.length) return '';
+  return `<button class="dchip" data-act="delayed">Delayed: ${d.map(([m]) => esc(MET_NAME[m] || m)).join(', ')} ›</button>`;
+}
+function levelRow(me) {
+  if (!me) return '';
+  const lv = lvOf(me), cap = capFor(st.ti);
+  return `<div class="lvrow"><span class="nm">${esc(label(me.m))}</span><div class="stp" data-lvq="${esc(me.k)}"><button data-d="-1" aria-label="Level down">−</button><b>Lv ${lv}</b><button data-d="1" aria-label="Level up">+</button></div>${lv !== me.m.level ? `<span class="mut sm">save ${me.m.level}</span>` : ''}<span class="grow"></span>${cap && cap.cap ? `<button class="btn sm" data-act="tocap">Party → ${cap.cap}</button>` : ''}</div>`;
+}
 function renderBattle() {
   const t = D.trainers[st.ti];
+  const pend = pendingEnc(st.ti);
+  let h = splitBar() + delayedChip();
+  h += pend.list.map(encCard).join('');
+  if (pend.earlier.length) h += `<button class="encmore" data-act="earlier">${pend.earlier.length} earlier encounter${pend.earlier.length > 1 ? 's' : ''} not logged ›</button>`;
+  if (pend.list.length && !mem.showTrainer) {
+    h += `<button class="nextup" data-act="showtr"><span class="mut">Then</span>${spr(t.m[0].s, 32)}<b>${esc(t.n)}</b><span class="mut grow">${esc(t.a)}</span><span>▾</span></button>`;
+    $('#v-battle').innerHTML = h;
+    return;
+  }
   const cap = capFor(st.ti);
   const totalXp = t.m.reduce((a, m) => a + m.x, 0);
   const dead = new Set(st.fainted[t.n] || []);
@@ -600,7 +990,7 @@ function renderBattle() {
   const plan = st.plans[t.n];
   const b = bat(t); const f = fieldOf(t);
   const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length;
-  const vis = D.trainers.map((_, i) => i).filter(visible); const pos = vis.indexOf(st.ti) + 1;
+  const isB = beaten(t.n);
   const chips = [];
   if (f.weather) chips.push(`<span class="chip w-${f.weather}">${f.weather === 'Sun' ? '☀' : f.weather === 'Rain' ? '☂' : f.weather === 'Hail' ? '❄' : '≋'} ${f.weather}</span>`);
   if (t.d) chips.push(`<span class="chip dbl">Doubles</span>`);
@@ -609,19 +999,20 @@ function renderBattle() {
   if (cap && cap.cap) chips.push(`<span class="chip cap">Cap ${cap.cap} · ${esc(cap.who)}</span>`);
   const mine = alive().filter(x => x.party);
   const extra = me && !me.party ? [me] : [];
-  let h = `<div class="th">
+  h += `<div class="th${isB ? ' done' : ''}">
     <div class="thnav"><button class="navb" data-act="prev" aria-label="Previous trainer">‹</button>
       <button class="tname" data-act="pick"><span class="n">${esc(t.n)}</span><span class="a">${esc(t.a)} ▾</span></button>
       <button class="navb" data-act="next" aria-label="Next trainer">›</button></div>
     <div class="tchips">${chips.join('')}</div>
     ${t.no ? `<div class="tnote">${t.no.map(esc).join('<br>')}</div>` : ''}
-    <div class="prog">Trainer ${pos} of ${vis.length}</div></div>`;
+    <button class="beat${isB ? ' on' : ''}" data-act="beat">${isB ? '✓ Beaten · tap to undo' : 'Beat · next trainer ›'}</button></div>`;
   if (plan) h += planCard(t, plan);
   else h += `<button class="planbtn" data-act="plan">＋ Plan this fight</button>`;
   h += `<div class="mine"><div class="hd"><span>Your active mon</span><span>${st.save ? 'from your save' : curSave() ? 'from your last save' : ''}</span></div><div class="strip">`;
   if (!curSave()) h += `<button class="mm more" data-act="load" style="width:auto;padding:10px 14px">Load your .sav to see calcs vs your team</button>`;
   for (const x of mine.concat(extra)) h += monTile(x, me && x.k === me.k, t);
-  h += `<button class="mm more" data-act="pickme">Box…</button></div></div>`;
+  if (curSave()) h += `<button class="mm more" data-act="pickme">Box…</button>`;
+  h += `</div>${levelRow(me)}</div>`;
   h += `<div class="foes">`;
   t.m.forEach((m, j) => {
     const nx = me && !dead.has(j) ? L.nextMon(t.m, dead, j, {species: calcName(me.m.species), ability: me.m.ability}, f.weather) : null;
@@ -648,6 +1039,91 @@ function renderBattle() {
   $('#v-battle').innerHTML = h;
   if (me) setTimeout(() => fillSums(t, me), 0);
 }
+function partyToCap() {
+  const cap = capFor(st.ti); if (!cap || !cap.cap) return;
+  const warn = []; let n = 0;
+  for (const x of alive().filter(y => y.party)) {
+    const from = lvOf(x); if (from >= cap.cap) continue;
+    st.lvOver[x.k] = cap.cap; n++;
+    const sp = normSp(x.m.species);
+    for (const ev of EVO[sp] || []) if (ev.lv && ev.lv > x.m.level && ev.lv <= cap.cap) warn.push(`${label(x.m)} evolves at Lv ${ev.lv} into ${ev.to}: load a new save once it has, so calcs use the new form.`);
+    const ls = (D.dex[sp] || {ls: []}).ls.filter(([l]) => l > from && l <= cap.cap);
+    if (ls.length) warn.push(`${label(x.m)} learns ${ls.map(([l, mv]) => `${mv} (${l})`).join(', ')} on the way: its calc keeps its current moves until you load a new save.`);
+  }
+  touchState(); renderBattle();
+  if (warn.length) openSheet(`Party set to Lv ${cap.cap}`, `<div class="card"><p style="margin-top:0">${n} mon${n === 1 ? '' : 's'} now calc at Lv ${cap.cap}. Heads-up:</p>${warn.map(w => `<p class="sm">• ${esc(w)}</p>`).join('')}</div>`);
+  else toast(n ? `${n} mon${n === 1 ? '' : 's'} now calc at Lv ${cap.cap}` : `Party is already at Lv ${cap.cap}`);
+}
+function openDelayed() {
+  const d = Object.entries(st.run.enc).filter(([, r]) => r.s === 'delayed');
+  openSheet('Delayed encounters', `<p class="mut sm">They pop up again on the Battle tab when you reach a place you can take them. You can also log them here now.</p><div id="dlist">${d.map(([m]) => encCard({m, again: true})).join('') || '<div class="empty">Nothing delayed</div>'}</div>`);
+}
+function openEarlier() {
+  const p = pendingEnc(st.ti);
+  openSheet('Earlier encounters', `<p class="mut sm">These come before your last beaten trainer but aren't logged yet. Loading a .sav fills in any you caught.</p>${p.earlier.map(m => encCard({m, again: false})).join('')}`);
+}
+function encAction(act, m) {
+  if (act === 'enc-caught') { mem.encOpen = m; mem.encVal = ''; redrawEnc(m); return; }
+  if (act === 'enc-cancel') { mem.encOpen = null; redrawEnc(m); return; }
+  if (act === 'enc-delay') { setEnc(m, 'delayed'); toast(`Delayed ${MET_NAME[m]}. It comes back when you return there.`); }
+  else if (act === 'enc-missed') { setEnc(m, 'missed'); toast(`${MET_NAME[m]} marked missed`); }
+  else if (act === 'enc-save') {
+    const v = ($('#encIn') || {}).value || ''; const sp = normSp(v.trim());
+    if (!v.trim()) { toast('Type or tap the Pokémon you got'); return; }
+    setEnc(m, 'caught', D.dex[sp] ? sp : v.trim()); toast(`Logged ${MET_NAME[m]}: ${D.dex[sp] ? sp : v.trim()}`);
+  }
+  mem.encOpen = null;
+  if ($('#sheet').classList.contains('on')) { const pn = $('#sheetBody'); const card = pn && pn.querySelector('#enc-' + CSS.escape(m)); if (card) card.remove(); mem.needRender = true; }
+  else renderBattle();
+}
+function redrawEnc(m) {
+  const el = document.getElementById('enc-' + m); if (!el) { renderBattle(); return; }
+  const again = !!el.querySelector('.tag.again');
+  el.outerHTML = encCard({m, again});
+  const inp = $('#encIn'); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+}
+
+// ================= sheet
+function openSheet(title, body, onMount) {
+  $('#sheetPn').innerHTML = `<div class="grab"><h2>${title}</h2><button class="xbtn" data-close aria-label="Close">×</button></div><div id="sheetBody">${body}</div>`;
+  $('#sheet').classList.add('on'); document.body.style.overflow = 'hidden';
+  $('#sheetPn').scrollTop = 0;
+  if (onMount) onMount($('#sheetBody'));
+}
+function closeSheet() {
+  $('#sheet').classList.remove('on'); document.body.style.overflow = '';
+  if (mem.calc) { mem.calc = null; if (st.calcOpen) { st.calcOpen = null; touchState(); } if (st.tab === 'battle') renderBattle(); }
+  if (mem.afterClose) { const f = mem.afterClose; mem.afterClose = null; f(); }
+  if (mem.needRender) { mem.needRender = false; rerender(); }
+}
+// trainer picker, grouped by gym-leader split
+function openPicker() {
+  const body = `<div class="srch" style="top:0"><input type="search" id="tq" placeholder="Search trainers or areas" autocomplete="off"></div><div id="tl"></div>`;
+  openSheet('Trainers', body, () => {
+    const cur = splitIdx(st.ti);
+    const draw = q => {
+      q = key(q); let h = '';
+      D.splits.forEach((s, k) => {
+        const tr = splitTrainers(k).filter(i => !q || key(D.trainers[i].n + D.trainers[i].a).includes(q));
+        if (!tr.length) return;
+        const all = splitTrainers(k), done = all.filter(i => beaten(D.trainers[i].n)).length;
+        let rows = '', area = null;
+        for (const i of tr) {
+          const t = D.trainers[i];
+          if (t.a !== area) { area = t.a; rows += `<h3>${esc(area)}</h3>`; }
+          rows += `<button class="li${beaten(t.n) ? ' bt' : ''}" data-ti="${i}" ${i === st.ti ? 'style="box-shadow:0 0 0 2px var(--em)"' : ''}><span class="ck">${beaten(t.n) ? '✓' : ''}</span><div class="grow"><div class="nm">${esc(t.n)}${st.plans[t.n] ? ' <span class="ptag">Plan</span>' : ''}</div><div class="sub">${t.m.map(m => esc(m.s)).join(', ')}</div></div><span class="nn mut">Lv${Math.max(...t.m.map(m => m.l))}</span></button>`;
+        }
+        h += `<details class="spl" ${k === cur || q ? 'open' : ''}><summary><b>${esc(s.n)}</b><span class="mut">${done}/${all.length} beaten</span><span class="sbar"><i style="width:${Math.round(100 * done / all.length)}%"></i></span></summary><div class="in">${rows}</div></details>`;
+      });
+      $('#tl').innerHTML = h || '<div class="empty">No trainer matches</div>';
+      if (!q) { const c = $(`#tl [data-ti="${st.ti}"]`); if (c) c.scrollIntoView({block: 'center'}); }
+    };
+    draw('');
+    $('#tq').addEventListener('input', e => draw(e.target.value));
+  });
+}
+function gotoTrainer(i) { st.ti = i; mem.showTrainer = false; touchState(); closeSheet(); setTab('battle', true); window.scrollTo({top: 0}); }
+// ================= small mon tiles, quick sums, plan card
 function monTile(x, on, t) {
   const m = x.m, hp = hpFrac(x, t), lv = lvOf(x);
   return `<button class="mm${on ? ' on' : ''}" data-me="${esc(x.k)}">${spr(m.species, 48)}<span class="nm">${esc(label(m))}</span><span class="lv">Lv${lv}${lv !== m.level ? '<b class="up">↑</b>' : ''}</span><span class="hpb"><i class="${hp < .2 ? 'r' : hp < .5 ? 'y' : ''}" style="width:${Math.round(hp * 100)}%"></i></span></button>`;
@@ -681,40 +1157,6 @@ function planCard(t, p) {
     ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ''}</div>`;
 }
 
-// ================= sheet
-function openSheet(title, body, onMount) {
-  $('#sheetPn').innerHTML = `<div class="grab"><h2>${title}</h2><button class="xbtn" data-close aria-label="Close">×</button></div><div id="sheetBody">${body}</div>`;
-  $('#sheet').classList.add('on'); document.body.style.overflow = 'hidden';
-  $('#sheetPn').scrollTop = 0;
-  if (onMount) onMount($('#sheetBody'));
-}
-function closeSheet() {
-  $('#sheet').classList.remove('on'); document.body.style.overflow = '';
-  if (mem.calc) { mem.calc = null; if (st.calcOpen) { st.calcOpen = null; touchState(); } if (st.tab === 'battle') renderBattle(); }
-  if (mem.afterClose) { const f = mem.afterClose; mem.afterClose = null; f(); }
-  if (mem.needRender) { mem.needRender = false; rerender(); }
-}
-
-function openPicker() {
-  const body = `<div class="srch" style="top:0"><input type="search" id="tq" placeholder="Search trainers or areas" autocomplete="off"></div><div id="tl"></div>`;
-  openSheet('Trainers', body, () => {
-    const draw = q => {
-      q = key(q); let h = '', area = null;
-      D.trainers.forEach((t, i) => {
-        if (!visible(i)) return;
-        if (q && !key(t.n + t.a).includes(q)) return;
-        if (t.a !== area) { area = t.a; h += `<h3>${esc(area)}</h3>`; }
-        const planned = st.plans[t.n] ? ' <span class="ptag">Plan</span>' : '';
-        h += `<button class="li" data-ti="${i}" ${i === st.ti ? 'style="box-shadow:0 0 0 2px var(--em)"' : ''}><div class="grow"><div class="nm">${esc(t.n)}${planned}</div><div class="sub">${t.m.map(m => esc(m.s)).join(', ')}</div></div><span class="nn mut">Lv${Math.max(...t.m.map(m => m.l))}</span></button>`;
-      });
-      $('#tl').innerHTML = h || '<div class="empty">No trainer matches</div>';
-      if (!q) { const cur = $(`#tl [data-ti="${st.ti}"]`); if (cur) cur.scrollIntoView({block: 'center'}); }
-    };
-    draw('');
-    $('#tq').addEventListener('input', e => draw(e.target.value));
-  });
-}
-function gotoTrainer(i) { st.ti = i; touchState(); closeSheet(); setTab('battle', true); window.scrollTo({top: 0}); }
 
 function openMePicker() {
   const xs = alive();
@@ -872,10 +1314,10 @@ function openPlan() {
       save(); draw();
     });
   });
-  mem.afterClose = () => { if (st.tab === 'battle') renderBattle(); if (st.tab === 'plans') renderPlans(); };
+  mem.afterClose = () => { if (st.tab === 'battle') renderBattle(); if (st.tab === 'run') renderRun(); };
 }
 
-// ================= team view
+// ================= team tab
 function renderTeam() {
   const s = curSave(); const nb = badgesOf(s);
   if (!s) {
@@ -938,14 +1380,112 @@ function openMon(id) {
   mem.afterClose = () => { if (st.tab === 'team') renderTeam(); };
 }
 
-// ================= dex
+// ================= guides tab: where you are, tips for this trainer, what to grab before the next one, this split's guide, full library
+async function unlockGuides(k, quiet) {
+  if (G) return true;
+  if (!k) return false;
+  try {
+    const enc = await (await fetch('guides.enc')).json();
+    const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(k.trim().toLowerCase()), 'PBKDF2', false, ['deriveKey']);
+    const aes = await crypto.subtle.deriveKey({name: 'PBKDF2', salt: b64(enc.s), iterations: 120000, hash: 'SHA-256'}, base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({name: 'AES-GCM', iv: b64(enc.i)}, aes, b64(enc.c));
+    G = JSON.parse(new TextDecoder().decode(plain));
+    if (st.guideKey !== k.trim().toLowerCase()) { st.guideKey = k.trim().toLowerCase(); touchState(); }
+    return true;
+  } catch (e) { if (!quiet) toast("That key didn't unlock the guides. Check the spelling."); return false; }
+}
+const srcName = s => s === 'aubs' ? "Aubs' guide" : 'Video guide';
+function snip(g, open) {
+  const ps = [].concat(g.x);
+  return `<details class="gq" ${open ? 'open' : ''}><summary><span class="src">${srcName(g.src)} · ${esc(g.t)}</span><span class="first">${esc(ps[0].replace(/^•\s*/, '').slice(0, 140))}${ps[0].length > 140 || ps.length > 1 ? '…' : ''}</span></summary>${ps.map(p => `<p>${esc(p)}</p>`).join('')}</details>`;
+}
+function betweenHere(ti) {
+  // notes, encounters and items between this trainer and the next one you'll fight
+  const nx = nextVisible(ti, 1);
+  const p0 = TPOS[ti], p1 = nx != null ? TPOS[nx] : TL.length;
+  const notes = [], encs = [], areas = new Set();
+  const a0 = TL[p0].a, a1 = nx != null ? TL[p1].a : D.areas.length - 1;
+  const firstInArea = order().find(i => TL[TPOS[i]].a === a0) === ti;
+  for (let a = firstInArea ? a0 : a0 + 1; a <= a1; a++) areas.add(a);
+  for (let q = p0 + 1; q < p1; q++) {
+    const e = TL[q];
+    if (e.k === 'n') notes.push(e.t);
+    if (e.k === 'e') encs.push(e.m);
+  }
+  if (firstInArea) for (let q = p0 - 1; q >= 0 && TL[q].k === 'n' && TL[q].a === a0; q--) notes.unshift(TL[q].t);
+  const items = [];
+  const seenMet = new Set();
+  for (const a of areas) {
+    const m = D.areas[a].met; if (seenMet.has(m)) continue; seenMet.add(m);
+    const first = D.areas.findIndex(x => x.met === m) === a;
+    if (first && D.vitems[m]) for (const [nm, how, ek] of D.vitems[m]) items.push({nm, how, ek, where: MET_NAME[m] || D.areas[a].n});
+  }
+  return {nx, notes, encs: [...new Set(encs)], items, areas: [...areas]};
+}
+function renderGuides() {
+  const t = D.trainers[st.ti], k = splitIdx(st.ti), sp = D.splits[k];
+  let h = `<div class="here"><span class="mut">You're at</span> <b>${esc(t.n)}</b> <span class="mut">· ${esc(t.a)} · ${esc(sp.n)} split</span></div>`;
+  if (!G) h += `<div class="card lock"><b>Unlock the guides</b><p class="sm mut">Aubs' guide and the video guide are locked on this copy because the site is public. Enter your guide key once; it syncs to your other devices.</p>
+    <div class="row"><input type="text" id="gkey" placeholder="Guide key" autocomplete="off" autocapitalize="off" autocorrect="off"><button class="btn pri" data-act="unlock">Unlock</button></div></div>`;
+  // tips
+  const tips = tipsFor(t);
+  h += `<h2>Beating ${esc(t.n)}</h2><div class="card tips">${tips.map(x => `<div class="tip k-${x.k}">${x.s ? spr(x.s, 32) : '<i class="tdot"></i>'}<span>${x.s ? `<b>${esc(x.s)}</b> ` : ''}${esc(x.x)}</span></div>`).join('')}
+    ${t.no ? t.no.map(n => `<div class="tip"><i class="tdot"></i><span>${esc(n)} <span class="src">EK docs</span></span></div>`).join('') : ''}</div>`;
+  const gs = G && G.tr[st.ti] ? G.tr[st.ti] : [];
+  if (gs.length) h += `<h3>From the guides</h3>${gs.map((g, i) => snip(g, i === 0 && [].concat(g.x).length < 4)).join('')}`;
+  else if (G) h += `<p class="mut sm" style="margin:8px 2px">The guides don't mention this trainer by name; the tips above are worked out from their team.</p>`;
+  // between here and the next trainer
+  const bw = betweenHere(st.ti);
+  const nxT = bw.nx != null ? D.trainers[bw.nx] : null;
+  h += `<h2>Before ${nxT ? esc(nxT.n) : 'the end'}</h2><div class="card">`;
+  const lines = [];
+  for (const m of bw.encs) { const r = encOf(m); lines.push(`<div class="bl"><span class="bi">◎</span><span>Encounter: <b>${esc(MET_NAME[m])}</b> ${r ? `<span class="mut">(${r.s}${r.mon ? ': ' + esc(r.mon) : ''})</span>` : '<span class="mut">(not logged yet)</span>'}</span></div>`); }
+  for (const n of bw.notes) lines.push(`<div class="bl"><span class="bi">•</span><span>${esc(n)} <span class="src">EK docs</span></span></div>`);
+  for (const it of bw.items) lines.push(`<div class="bl"><span class="bi">◆</span><span><b>${esc(it.nm)}</b> · ${esc(it.where)}: ${esc(it.how)} <span class="src${it.ek ? ' ek' : ''}">${it.ek ? 'EK' : 'vanilla, may have moved in EK'}</span></span></div>`);
+  h += lines.join('') || '<p class="mut sm" style="margin:0">Nothing to pick up between here and the next trainer.</p>';
+  h += `</div>`;
+  // this split
+  h += `<h2>${esc(sp.n)} split guide</h2>`;
+  if (G) {
+    const sg = G.split[k] || {aubs: [], video: []};
+    const parts = [];
+    for (const ci of sg.video) { const c = G.video.chapters.find(x => x.n === ci); if (c) parts.push(`<details class="gsec"><summary><span class="src">Video guide · ${esc(c.time)}</span><b>${esc(c.t)}</b></summary>${c.p.map(p => `<p>${esc(p)}</p>`).join('')}</details>`); }
+    for (const si of sg.aubs) { const s = G.aubs[si]; parts.push(`<details class="gsec"><summary><span class="src">Aubs' guide</span><b>${esc(s.t)}</b></summary>${s.p.map(p => `<p>${esc(p)}</p>`).join('')}</details>`); }
+    h += parts.join('') || `<p class="mut sm">Aubs' guide ends at Norman; the video guide covers this split${sg.video.length ? '' : ' only briefly'}.</p>`;
+  } else h += `<p class="mut sm">Unlock the guides to see this split's sections.</p>`;
+  // library
+  if (G) {
+    h += `<h2>All guides</h2><div class="srch" style="position:static"><input type="search" id="gq" placeholder="Search both guides" value="${esc(mem.guideQ)}"></div><div id="glib"></div>`;
+  }
+  $('#v-guides').innerHTML = h;
+  if (G) drawLibrary();
+}
+function drawLibrary() {
+  const q = mem.guideQ.trim().toLowerCase(); const el = $('#glib'); if (!el) return;
+  const blocks = [];
+  const add = (src, title, ps) => {
+    const hit = q ? ps.filter(p => p.toLowerCase().includes(q)) : ps;
+    if (q && !hit.length && !title.toLowerCase().includes(q)) return;
+    blocks.push(`<details class="gsec" ${q ? 'open' : ''}><summary><span class="src">${src}</span><b>${esc(title)}</b>${q ? ` <span class="mut sm">${hit.length} match${hit.length === 1 ? '' : 'es'}</span>` : ''}</summary>${(q ? hit : ps).map(p => `<p>${q ? hl(p, q) : esc(p)}</p>`).join('')}</details>`);
+  };
+  add('Video guide', 'About this guide', G.video.intro);
+  for (const c of G.video.chapters) add('Video guide · ' + c.time, `Chapter ${c.n}: ${c.t}`, c.p);
+  for (const s of G.aubs) add("Aubs' guide", s.t, s.p);
+  add('Your plan', 'XP management plan', G.xp.split('\n').filter(Boolean));
+  el.innerHTML = blocks.join('') || '<div class="empty">Nothing matches</div>';
+}
+function hl(p, q) { const i = p.toLowerCase().indexOf(q); if (i < 0) return esc(p); return esc(p.slice(0, i)) + '<mark>' + esc(p.slice(i, i + q.length)) + '</mark>' + esc(p.slice(i + q.length)); }
+
+// ================= dex: Pokémon, moves, trainers, areas (with your run's encounters), evolution learnset compare
 function renderDex() {
-  $('#v-dex').innerHTML = `<div class="srch"><input type="search" id="dq" placeholder="Pokémon, move or trainer" value="${esc(st.dexQ)}" autocomplete="off" autocorrect="off"></div>
-    <div class="seg" id="df" style="margin-bottom:10px">${[['all', 'All'], ['mon', 'Pokémon'], ['move', 'Moves'], ['tr', 'Trainers']].map(([k, n]) => `<button class="${st.dexF === k ? 'on' : ''}" data-v="${k}">${n}</button>`).join('')}</div><div id="dl" class="lst"></div>`;
+  $('#v-dex').innerHTML = `<div class="srch"><input type="search" id="dq" placeholder="Pokémon, move, trainer or area" value="${esc(st.dexQ)}" autocomplete="off" autocorrect="off"></div>
+    <div class="seg" id="df" style="margin-bottom:10px">${[['all', 'All'], ['mon', 'Pokémon'], ['move', 'Moves'], ['tr', 'Trainers'], ['area', 'Areas']].map(([k, n]) => `<button class="${st.dexF === k ? 'on' : ''}" data-v="${k}">${n}</button>`).join('')}</div><div id="dl" class="lst"></div>`;
   drawDex();
 }
 function drawDex() {
   const q = key(st.dexQ), F = st.dexF; let h = '', n = 0;
+  if (F === 'area') { $('#dl').innerHTML = areasHtml(q); const cur = $('#curArea'); if (cur && !q) setTimeout(() => cur.scrollIntoView({block: 'start'}), 0); return; }
   if (F === 'all' || F === 'mon') {
     const xs = D.dexOrder.filter(s => !q || key(s).includes(q));
     if (xs.length && F === 'all' && q) h += '<h3>Pokémon</h3>';
@@ -957,16 +1497,64 @@ function drawDex() {
     for (const s of xs.slice(0, q ? 40 : 400)) { const m = D.moves[s]; n++; h += `<button class="li" data-move="${esc(s)}">${tyb(m.t)}<div class="grow"><div class="nm">${esc(s)}</div><div class="sub">${m.bp ? m.bp + ' BP' : 'Status'}${m.ek ? ' · changed in EK' : ''}</div></div></button>`; }
   }
   if ((F === 'all' && q) || F === 'tr') {
-    const xs = D.trainers.map((t, i) => [t, i]).filter(([t, i]) => visible(i) && (!q || key(t.n).includes(q)));
+    const xs = order().filter(i => visible(i) && (!q || key(D.trainers[i].n).includes(q)));
     if (xs.length && F === 'all') h += '<h3>Trainers</h3>';
-    for (const [t, i] of xs.slice(0, q ? 30 : 400)) { n++; h += `<button class="li" data-ti="${i}"><div class="grow"><div class="nm">${esc(t.n)}</div><div class="sub">${esc(t.a)} · ${t.m.map(m => esc(m.s)).join(', ')}</div></div></button>`; }
+    for (const i of xs.slice(0, q ? 30 : 400)) { const t = D.trainers[i]; n++; h += `<button class="li" data-ti="${i}"><div class="grow"><div class="nm">${esc(t.n)}</div><div class="sub">${esc(t.a)} · ${t.m.map(m => esc(m.s)).join(', ')}</div></div></button>`; }
   }
+  if (F === 'all' && q) { const a = areasHtml(q); if (a.includes('class="area"')) { h += '<h3>Areas</h3>' + a; n++; } }
   $('#dl').innerHTML = n ? h : '<div class="empty">Nothing matches</div>';
+}
+function areasHtml(q) {
+  const own = ownedFams();
+  let h = q ? '' : `<p class="mut" style="font-size:13.5px;margin:4px 2px 10px">Grey = dupe (evolution line already caught). Each area shows your encounter for this run.</p>`;
+  D.areas.forEach((a, i) => {
+    const at = AREA_TR[i] || [];
+    if (!a.enc && !at.length && !a.no && !a.gifts) return;
+    if (q && !key(a.n).includes(q)) return;
+    const enc = a.enc || [];
+    const r = (a.enc || a.gifts) ? encOf(a.met) : null;
+    const status = (a.enc || a.gifts) ? (r ? `${r.s === 'caught' ? '✓ ' + esc(r.mon || 'caught') : r.s}` : 'open') : '';
+    const cnt = [status, at.length ? `${at.length} trainer${at.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+    const cur = at.includes(st.ti);
+    h += `<details class="area" ${cur && !q ? 'open id="curArea"' : ''}><summary>${a.sub ? '<span class="mut">↳</span>' : ''}${esc(a.n)}<span class="c">${cnt}</span></summary><div class="in">`;
+    for (const [mth, lv, list] of enc) h += `<div class="enc"><div class="mth">${esc(mth)} · Lv${esc(lv)}</div><div class="encg">${list.map(([p, s]) => { const sp = normSp(s); return `<button class="ec${own.has(famOf(sp)) ? ' dupe' : ''}" data-dex="${esc(sp)}">${spr(sp, 48)}<span>${esc(sp)}</span><span class="p">${p}%</span></button>`; }).join('')}</div></div>`;
+    for (const [lv, s] of a.gifts || []) h += `<div class="enc"><div class="mth">Gift · ${esc(lv)}</div><div class="encg"><button class="ec" data-dex="${esc(normSp(s))}">${spr(normSp(s), 48)}<span>${esc(s)}</span></button></div></div>`;
+    if (a.no) h += `<div class="nt">${a.no.map(n => '• ' + esc(n)).join('<br>')}</div>`;
+    if (at.length) h += `<div class="tlink">${at.filter(visible).map(ti => `<button data-ti="${ti}">${beaten(D.trainers[ti].n) ? '✓ ' : ''}${esc(D.trainers[ti].n)}</button>`).join('')}</div>`;
+    h += `</div></details>`;
+  });
+  return h;
 }
 function whereFound(sp) {
   const k = key(sp), out = [];
-  for (const a of D.areas) for (const [mth, lv, list] of a.enc || []) for (const [p, s] of list) if (key(s.replace(/\((m|f)\)/i, x => x[1])) === k || key(s) === k) out.push([a.n, mth, lv, p]);
+  for (const a of D.areas) for (const [mth, lv, list] of a.enc || []) for (const [p, s] of list) if (key(normSp(s)) === k) out.push([a.n, mth, lv, p]);
   return out;
+}
+function familyChain(sp) {
+  const fam = famOf(sp); const members = D.dexOrder.filter(n => famOf(n) === fam);
+  const kids = new Set(); for (const n of members) for (const e of EVO[n] || []) kids.add(e.to);
+  const out = [], q = members.filter(n => !kids.has(n));
+  while (q.length) { const n = q.shift(); if (out.includes(n)) continue; out.push(n); for (const e of EVO[n] || []) q.push(e.to); }
+  return out;
+}
+function evoCompare(sp) {
+  const ch = familyChain(sp); if (ch.length < 2) return '';
+  const hints = [], hot = new Set();
+  for (const a of ch) for (const e of EVO[a] || []) {
+    const bl = new Map(D.dex[e.to].ls.map(([l, mv]) => [mvName(mv), l]));
+    for (const [l, mv] of D.dex[a].ls) {
+      const b = bl.get(mvName(mv));
+      if (e.lv && l > e.lv && (b == null || b > l)) { hints.push(`${a} until Lv ${l} for ${mv} (${e.to}: ${b == null ? 'never by level-up' : 'Lv ' + b}; evolves at ${e.lv})`); hot.add(a + '|' + l + '|' + mvName(mv)); }
+    }
+  }
+  const lv = [...new Set(ch.flatMap(n => D.dex[n].ls.map(x => x[0])))].sort((a, b) => a - b);
+  const evoAt = n => { for (const a of ch) for (const e of EVO[a] || []) if (e.to === n) return e.lv ? `Lv ${e.lv}` : 'special'; return 'base'; };
+  let t = `<div class="scroll"><table class="evt"><thead><tr><th>Lv</th>${ch.map(n => `<th>${spr(n, 32)}<div>${esc(n)}</div><div class="mut sm">${evoAt(n)}</div></th>`).join('')}</tr></thead><tbody>`;
+  for (const l of lv) {
+    t += `<tr><td class="nn">${l}</td>${ch.map(n => { const ms = D.dex[n].ls.filter(([x]) => x === l).map(([, mv]) => mv); return `<td class="${ms.some(mv => hot.has(n + '|' + l + '|' + mvName(mv))) ? 'hot' : ''}">${ms.map(mv => mchip(mv, `data-move="${esc(mvName(mv))}"`)).join('')}</td>`; }).join('')}</tr>`;
+  }
+  t += `</tbody></table></div>`;
+  return `<h3>Evolution line moves</h3>${hints.length ? `<div class="card delay"><div class="sm mut">Delay evolving to keep these (highlighted below):</div>${hints.map(x => `<div class="sm">⏳ ${esc(x)}</div>`).join('')}</div>` : `<p class="mut sm">No move is lost by evolving on time in this line.</p>`}${t}`;
 }
 function openDex(sp) {
   const d = D.dex[sp]; if (!d) return;
@@ -978,7 +1566,7 @@ function openDex(sp) {
     <h3>Base stats · ${tot}</h3><div class="card stats">${d.bs.map((v, i) => `<div class="s"><span>${STATN[i]}</span><b>${v}</b><i style="background:${cols[i]};width:${Math.min(100, v / 1.6)}%"></i></div>`).join('')}</div>
     ${d.evo.length ? `<h3>Evolution</h3><div class="card" style="font-size:14px">${d.evo.map(esc).join('<br>')}</div>` : ''}
     ${d.other && d.other.length ? `<div class="nt">${d.other.map(esc).join('<br>')}</div>` : ''}
-    <h3>EK level-up learnset</h3><div class="card ls">${d.ls.map(([lv, mv]) => `<div class="r"><span class="lvv">${lv}</span>${mchip(mv, `data-move="${esc(mvName(mv))}"`)}</div>`).join('')}</div>
+    ${evoCompare(sp) || `<h3>EK level-up learnset</h3><div class="card ls">${d.ls.map(([lv, mv]) => `<div class="r"><span class="lvv">${lv}</span>${mchip(mv, `data-move="${esc(mvName(mv))}"`)}</div>`).join('')}</div>`}
     <h3>Where to find</h3>${where.length ? `<div class="card ls">${where.map(([a, m, lv, p]) => `<div class="r" style="grid-template-columns:44px minmax(0,1fr)"><span class="lvv">${p}%</span><span>${esc(a)} · ${esc(m)} <span class="mut">Lv${esc(lv)}</span></span></div>`).join('')}</div>` : '<div class="card mut" style="font-size:14px">Not in the encounter tables (gift, evolution or trade only).</div>'}`;
   openSheet(esc(sp), body);
 }
@@ -991,68 +1579,181 @@ function openMove(n) {
     <h3>Learned by level-up (${who.length})</h3><div class="lst">${who.map(([s, lv]) => `<button class="li" data-dex="${esc(s)}">${spr(s, 40)}<div class="grow"><div class="nm">${esc(s)}</div></div><span class="nn mut">Lv${lv}</span></button>`).join('') || '<div class="empty">No level-up learners</div>'}</div>`;
   openSheet(esc(n), body);
 }
-
-// ================= routes
-function ownedFams() { const f = new Set(); for (const x of myMons()) f.add(FAM[key(x.m.species)] || key(x.m.species)); return f; }
-function renderRoutes() {
-  const own = ownedFams();
-  let h = `<p class="mut" style="font-size:13.5px;margin:4px 2px 10px">Gold dot = you already own that evolution line (dupes). Tap a Pokémon for its dex page.</p>`;
-  D.areas.forEach((a, i) => {
-    if (!a.enc && !a.t && !a.no) return;
-    const enc = a.enc || [];
-    const cnt = [enc.length ? `${enc.length} method${enc.length > 1 ? 's' : ''}` : '', a.t ? `${a.t.length} trainer${a.t.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
-    h += `<details class="area" data-a="${i}" ${(a.t || []).includes(st.ti) ? 'open id="curArea"' : ''}><summary>${a.sub ? '<span class="mut">↳</span>' : ''}${esc(a.n)}<span class="c">${cnt}</span></summary><div class="in">`;
-    for (const [mth, lv, list] of enc) {
-      h += `<div class="enc"><div class="mth">${esc(mth)} · Lv${esc(lv)}</div><div class="encg">${list.map(([p, s]) => { const nm = titleCase(s); const k = key(nm.replace(/\((m|f)\)/i, x => x[1])); const fam = FAM[k] || k; return `<button class="ec${own.has(fam) ? ' own' : ''}" data-dex="${esc(D.dexOrder.find(x => key(x) === k) || nm)}">${spr(nm.replace(/\((m|f)\)/i, (x, g) => '-' + g.toUpperCase()), 48)}<span>${esc(nm)}</span><span class="p">${p}%</span></button>`; }).join('')}</div></div>`;
-    }
-    if (a.no) h += `<div class="nt">${a.no.map(n => '• ' + esc(n)).join('<br>')}</div>`;
-    if (a.t) h += `<div class="tlink">${a.t.filter(visible).map(ti => `<button data-ti="${ti}">${esc(D.trainers[ti].n)}</button>`).join('')}</div>`;
-    h += `</div></details>`;
-  });
-  $('#v-routes').innerHTML = h;
-  const cur = $('#curArea'); if (cur) setTimeout(() => cur.scrollIntoView({block: 'start'}), 0);
+// ================= run tab: this run's encounters, deaths and save history; past runs; plans; backup; device sync
+const fmtD = ts => new Date(ts).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: '2-digit'});
+const fmtDT = ts => new Date(ts).toLocaleString(undefined, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+function runStats(r) {
+  const e = Object.values(r.enc || {});
+  return {caught: e.filter(x => x.s === 'caught').length, missed: e.filter(x => x.s === 'missed').length, delayed: e.filter(x => x.s === 'delayed').length,
+    left: Object.keys(FIRST_POS).length - e.length, deaths: Object.keys(r.deaths || {}).length, beat: Object.values(r.beat || {}).filter(isBeat).length,
+    badges: Math.max(0, ...(r.snaps || []).map(s => s.badges || 0))};
 }
-
-// ================= plans
-function renderPlans() {
-  const names = Object.keys(st.plans).sort((a, b) => D.trainers.findIndex(t => t.n === a) - D.trainers.findIndex(t => t.n === b));
-  let h = `<h2>Battle plans</h2>`;
-  if (!names.length) h += `<div class="card empty">No plans yet. Open a trainer on the Battle tab and tap “Plan this fight”.</div>`;
-  else h += `<div class="lst">${names.map(n => { const p = st.plans[n]; const i = D.trainers.findIndex(t => t.n === n); const t = D.trainers[i];
-    return `<button class="li" data-ti="${i}"><div class="grow"><div class="nm">${esc(n)}</div><div class="sub">${esc(t ? t.a : '')}${p.lead ? ' · lead ' + esc(p.lead) : ''} · ${(p.steps || []).length} step${(p.steps || []).length === 1 ? '' : 's'}${p.upd ? ' · ' + new Date(p.upd).toLocaleDateString() : ''}</div></div>${t ? spr(t.m[0].s, 40) : ''}</button>`; }).join('')}</div>`;
-  h += `<h2>Backup</h2><div class="card"><p style="margin:0 0 10px;font-size:14px" class="mut">${Sync.refs ? 'Your plans and progress are saved on this device and backed up to your Claude account automatically.' : 'Your plans and progress are saved on this device.'} A backup copy holds everything (plans, levels, fight notes and your save) if you want to move it somewhere else.</p>
-    <div class="row wrap"><button class="btn pri" data-act="copyb">Copy backup</button><button class="btn" data-act="pasteb">Paste backup</button></div><div id="bk"></div></div>`;
-  $('#v-plans').innerHTML = h;
+function furthest(r) {
+  let best = null, bp = -1;
+  for (const [n, v] of Object.entries(r.beat || {})) if (isBeat(v) && TIDX[n] != null && TPOS[TIDX[n]] > bp) { bp = TPOS[TIDX[n]]; best = n; }
+  return best;
 }
-
-// ================= tabs & events
-const RENDER = {battle: () => renderBattle(), team: () => renderTeam(), dex: () => renderDex(), routes: () => renderRoutes(), plans: () => renderPlans()};
+function renderRun() {
+  const r = st.run, s = runStats(r), t = D.trainers[st.ti];
+  let h = `<div class="card runc"><div class="row"><div class="grow"><b style="font-size:17px">This run</b><div class="meta2"><span>Started ${fmtD(r.start)}</span><span>${s.beat} trainers beaten</span><span>Now: ${esc(t.n)}</span></div></div><button class="btn sm" data-act="endrun">End run</button></div>
+    <div class="stats4"><div><b>${s.caught}</b><span>caught</span></div><div><b>${s.delayed}</b><span>delayed</span></div><div><b>${s.missed}</b><span>missed</span></div><div><b>${s.left}</b><span>left</span></div><div class="red"><b>${s.deaths}</b><span>deaths</span></div></div></div>`;
+  // encounters by split
+  h += `<h2>Encounters</h2><div class="card encl">`;
+  let lastSplit = -1;
+  const mets = Object.keys(FIRST_POS).sort((a, b) => FIRST_POS[a] - FIRST_POS[b]);
+  for (const m of mets) {
+    const p = FIRST_POS[m]; const k = D.splits.findIndex(x => x.pos >= p);
+    if (k !== lastSplit) { lastSplit = k; h += `<div class="esp">${esc((D.splits[k] || {n: 'Post-game'}).n)} split</div>`; }
+    const e = encOf(m);
+    const dead = e && e.mon && Object.values(r.deaths).some(d => famOf(d.species) === famOf(e.mon));
+    h += `<button class="erow" data-encedit="${esc(m)}"><span class="es s-${e ? e.s : 'open'}">${e ? (e.s === 'caught' ? '✓' : e.s === 'missed' ? '✕' : '⏸') : '·'}</span><span class="grow">${esc(MET_NAME[m])}</span>${e && e.mon ? `${spr(e.mon, 32)}<span class="${dead ? 'deadm' : ''}">${esc(e.mon)}</span>` : `<span class="mut sm">${e ? e.s : ''}</span>`}${e && e.src === 'save' ? '<span class="src">save</span>' : ''}</button>`;
+  }
+  h += `</div>`;
+  // deaths
+  const deaths = Object.values(r.deaths || {}).sort((a, b) => a.ts - b.ts);
+  if (deaths.length) h += `<h2>Graveyard</h2><div class="card">${deaths.map(d => `<div class="drow">${spr(d.species, 40)}<div class="grow"><b>${esc(d.nick && key(d.nick) !== key(d.species) ? d.nick : d.species)}</b><div class="mut sm">${esc(d.species)} Lv ${d.lv || '?'} · noticed ${fmtD(d.ts)}${d.at ? ' near ' + esc(d.at) : ''}</div></div></div>`).join('')}</div>`;
+  // save history
+  if (r.snaps.length) {
+    const sn = r.snaps.slice().reverse();
+    h += `<h2>Save history</h2><div class="card">${sn.slice(0, mem.allSnaps ? 999 : 4).map(x => snapRow(x)).join('')}${sn.length > 4 && !mem.allSnaps ? `<button class="btn sm" data-act="allsnaps">Show all ${sn.length}</button>` : ''}</div>`;
+  }
+  // compare (hidden unless toggled)
+  h += `<button class="cmpbtn" data-act="compare">${mem.compare ? '▾ Hide run comparison' : '▸ Compare your team with past runs'}</button>`;
+  if (mem.compare) h += compareHtml();
+  // past runs
+  if (st.runs.length) h += `<h2>Past runs</h2><div class="lst">${st.runs.slice().reverse().map(x => { const s2 = runStats(x); const fz = furthest(x); return `<button class="li" data-run="${esc(x.id)}"><div class="grow"><div class="nm">${fmtD(x.start)} · ${esc((x.ended || {}).result || 'Ended')}</div><div class="sub">${fz ? 'Reached ' + esc(fz) + ' · ' : ''}${s2.caught} caught · ${s2.deaths} deaths · ${s2.badges} badges</div></div>${(x.snaps || []).length ? spr(x.snaps[x.snaps.length - 1].party[0][0], 40) : ''}</button>`; }).join('')}</div>`;
+  // plans
+  const names = Object.keys(st.plans).sort((a, b) => (TPOS[TIDX[a]] || 0) - (TPOS[TIDX[b]] || 0));
+  h += `<h2>Battle plans</h2>`;
+  h += names.length ? `<div class="lst">${names.map(n => { const p = st.plans[n]; const i = TIDX[n]; const tt = D.trainers[i];
+    return `<button class="li" data-ti="${i}"><div class="grow"><div class="nm">${esc(n)}</div><div class="sub">${esc(tt ? tt.a : '')}${p.lead ? ' · lead ' + esc(p.lead) : ''} · ${(p.steps || []).length} step${(p.steps || []).length === 1 ? '' : 's'}</div></div>${tt ? spr(tt.m[0].s, 40) : ''}</button>`; }).join('')}</div>` : `<div class="card empty">No plans yet. Open a trainer and tap “Plan this fight”.</div>`;
+  // sync + backup
+  h += `<h2>Sync and backup</h2><div class="card" id="syncCard"></div>
+    <div class="card" style="margin-top:8px"><p class="sm mut" style="margin:0 0 10px">A backup holds everything: runs, plans, levels, fight notes and your save.</p>
+    <div class="row wrap"><button class="btn" data-act="copyb">Copy backup</button><button class="btn" data-act="pasteb">Paste backup</button></div><div id="bk"></div></div>`;
+  $('#v-run').innerHTML = h;
+  drawSyncCard();
+}
+function snapRow(x) {
+  return `<div class="snap"><div class="sh"><b>${fmtDT(x.ts)}</b><span class="mut sm">${x.badges} badge${x.badges === 1 ? '' : 's'}${x.at ? ' · at ' + esc(x.at) : ''}</span></div><div class="sp">${x.party.map(([sp, lv]) => `<span>${spr(sp, 36)}<i>${lv}</i></span>`).join('')}</div></div>`;
+}
+function snapFor(run, badges) { const xs = (run.snaps || []).filter(s => s.badges === badges); return xs[xs.length - 1] || null; }
+function compareHtml() {
+  const runs = [st.run].concat(st.runs.slice().reverse()).filter(x => (x.snaps || []).length);
+  if (runs.length < 2) return `<div class="card mut sm">Comparison fills in as you load saves. You need at least one past run with save uploads to compare against.</div>`;
+  const NAMES = ['Start', ...D.splits.slice(0, 8).map(s => s.n)];
+  let h = `<div class="scroll"><table class="cmp"><thead><tr><th>Badges</th>${runs.map((x, i) => `<th>${i === 0 ? 'This run' : fmtD(x.start)}</th>`).join('')}</tr></thead><tbody>`;
+  for (let b = 0; b <= 8; b++) {
+    const cells = runs.map(x => snapFor(x, b));
+    if (cells.every(c => !c)) continue;
+    h += `<tr><td><b>${b}</b><div class="mut sm">${b === 0 ? 'before Roxanne' : 'after ' + esc(NAMES[b])}</div></td>${cells.map(c => c ? `<td><div class="sp">${c.party.map(([sp, lv]) => `<span>${spr(sp, 28)}<i>${lv}</i></span>`).join('')}</div></td>` : '<td class="mut">—</td>').join('')}</tr>`;
+  }
+  return h + `</tbody></table></div>`;
+}
+function openRunDetail(id) {
+  const r = st.runs.find(x => x.id === id); if (!r) return;
+  const s = runStats(r);
+  const enc = Object.entries(r.enc || {}).sort((a, b) => (FIRST_POS[a[0]] || 0) - (FIRST_POS[b[0]] || 0));
+  openSheet(`Run from ${fmtD(r.start)}`, `<div class="card"><div class="meta2"><span>${esc((r.ended || {}).result || 'Ended')}${r.ended && r.ended.ts ? ' on ' + fmtD(r.ended.ts) : ''}</span><span>${s.beat} trainers</span><span>${s.badges} badges</span><span>${s.deaths} deaths</span></div>${r.ended && r.ended.note ? `<p>${esc(r.ended.note)}</p>` : ''}</div>
+    <h3>Encounters</h3><div class="card encl">${enc.map(([m, e]) => `<div class="erow"><span class="es s-${e.s}">${e.s === 'caught' ? '✓' : e.s === 'missed' ? '✕' : '⏸'}</span><span class="grow">${esc(MET_NAME[m] || m)}</span>${e.mon ? spr(e.mon, 28) + esc(e.mon) : ''}</div>`).join('') || '<div class="mut">None logged</div>'}</div>
+    ${Object.keys(r.deaths || {}).length ? `<h3>Graveyard</h3><div class="card">${Object.values(r.deaths).map(d => `<div class="drow">${spr(d.species, 32)}<span>${esc(d.species)} Lv ${d.lv || '?'}${d.at ? ' · near ' + esc(d.at) : ''}</span></div>`).join('')}</div>` : ''}
+    ${(r.snaps || []).length ? `<h3>Save history</h3><div class="card">${r.snaps.slice().reverse().map(snapRow).join('')}</div>` : ''}
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="delrun" data-id="${esc(r.id)}">Delete this run</button></div>`);
+}
+function openEndRun() {
+  openSheet('End this run', `<div class="card"><p style="margin-top:0">This saves the run (encounters, deaths, save history) to Past runs so you can compare later, then starts a fresh run. Plans are kept.</p>
+    <label class="f">How did it end?</label><div class="seg" id="endRes">${['Wiped', 'Beat the game', 'Gave up', 'Practice run'].map((x, i) => `<button class="${i === 0 ? 'on' : ''}" data-v="${x}">${x}</button>`).join('')}</div>
+    <label class="f">Note (optional)</label><textarea id="endNote" placeholder="What happened? e.g. Flannery's Ninetales crit"></textarea>
+    <label class="chk"><input type="checkbox" id="endClear" checked> Clear the loaded save, levels and fight notes</label>
+    <div class="row" style="margin-top:12px"><button class="btn gold grow" data-act="endconfirm">End run and start a new one</button></div></div>`);
+}
+function endRun() {
+  const res = ($('#endRes .on') || {}).dataset ? $('#endRes .on').dataset.v : 'Ended';
+  const r = st.run;
+  r.ended = {ts: Date.now(), result: res, note: ($('#endNote') || {}).value || '', at: D.trainers[st.ti].n, badges: badgesOf(st.save)};
+  r.upd = Date.now();
+  st.runs.push(clone(r));
+  st.run = newRun();
+  if (($('#endClear') || {}).checked) { st.save = null; st.saveUpd = Date.now(); st.lvOver = {}; st.fainted = {}; st.battle = {}; st.calcOpen = null; st.active = null; touchSave(); }
+  st.ti = order()[0]; st.placed = false;
+  touchState(); closeSheet(); setTab('battle', true); toast('Run saved to Past runs. Good luck on the new one!');
+}
+function openEncEdit(m) {
+  const e = encOf(m);
+  openSheet(esc(MET_NAME[m]), `${encCard({m, again: e && e.s === 'delayed'})}${e ? `<button class="btn" style="margin-top:10px" data-act="encclear" data-m="${esc(m)}">Clear this entry</button>` : ''}`);
+}
+function drawSyncCard() {
+  const el = $('#syncCard'); if (!el) return;
+  if (Sync.refs) { el.innerHTML = `<b>Sync: Claude account</b><p class="sm mut" style="margin:6px 0 0">This copy runs inside the Claude app and saves to your Claude account automatically. Your home-screen app syncs separately through GitHub.</p>`; return; }
+  if (!Gist.available()) { el.innerHTML = `<b>Sync</b><p class="sm mut" style="margin:6px 0 0">Saved on this device.</p>`; return; }
+  if (!Gist.on()) {
+    el.innerHTML = `<b>Sync your iPhone and iPad</b>
+      <ol class="sm steps2"><li>Open <a href="https://github.com/settings/tokens/new?scopes=gist&description=EK%20Pocket" target="_blank" rel="noopener">this GitHub page</a> (it opens with the right box ticked). Set Expiration to <b>No expiration</b>, then tap <b>Generate token</b> at the bottom.</li><li>Copy the token (starts with ghp_) and paste it below.</li><li>Do the same on your other device. You can paste the same token there.</li></ol>
+      <div class="row"><input type="password" id="gtok" placeholder="ghp_…" autocomplete="off" autocapitalize="off" autocorrect="off"><button class="btn pri" data-act="gconnect">Connect</button></div>
+      ${Gist.err ? `<p class="sm" style="color:var(--red)">${esc(Gist.err)}</p>` : ''}
+      <p class="sm mut">The token only lets the app read and write your private gists. Everything stays on your devices as well.</p>`;
+    return;
+  }
+  el.innerHTML = `<div class="row"><div class="grow"><b>Synced through GitHub</b><div class="sm mut">${Gist.last ? 'Last synced ' + fmtDT(Gist.last) : 'Not synced yet'} · syncs on open, every 3 minutes and after changes</div>${Gist.err ? `<div class="sm" style="color:var(--red)">${esc(Gist.err)}</div>` : ''}</div><button class="btn pri" data-act="gsync">Sync now</button></div>
+    <button class="btn sm" style="margin-top:10px" data-act="gdisc">Disconnect this device</button>`;
+}
+// ================= tabs, save loading, events, start-up
+const RENDER = {battle: () => renderBattle(), team: () => renderTeam(), guides: () => renderGuides(), dex: () => renderDex(), run: () => renderRun()};
 function setTab(t, fromUser) {
   if (!RENDER[t]) t = 'battle';
-  if (fromUser && st.tab !== t) { st.tab = t; touchState(); } else st.tab = t;
+  if (fromUser && st.tab !== t) { st.tab = t; saveLocal(); } else st.tab = t;
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + t));
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   RENDER[t]();
 }
 function rerender() {
-  if (st.ti >= D.trainers.length) st.ti = 0;
-  const y = window.scrollY; setTab(st.tab); if (st.tab !== 'routes') window.scrollTo({top: y});
+  if (!D.trainers[st.ti]) st.ti = order()[0];
+  const y = window.scrollY; setTab(st.tab); window.scrollTo({top: y});
   $('#saveLbl').textContent = st.save ? 'Update .sav' : 'Load .sav';
 }
 
 async function loadSav(file) {
   try {
-    const buf = await file.arrayBuffer();
-    const s = SAVP.parse(buf);
+    const s = SAVP.parse(await file.arrayBuffer());
     st.save = s;
-    // levels set by hand are dropped once the save catches up (or the mon is gone)
-    const now = new Map(); for (const m of s.party.concat(...s.boxes.map(b => b.mons))) now.set(monKey(m), m.level);
+    const all = s.party.concat(...s.boxes.map(b => b.mons)).filter(m => !m.egg);
+    const now = new Map(); for (const m of all) now.set(monKey(m), m.level);
     for (const k of Object.keys(st.lvOver)) if (!now.has(k) || now.get(k) >= st.lvOver[k]) delete st.lvOver[k];
-    if (!st.placed) { placeAtProgress(); st.placed = true; }
-    const nb = badgesOf(s);
+    const r = st.run, ts = Date.now(), at = D.trainers[st.ti].n;
+    let nEnc = 0, nBeat = 0, nDead = 0;
+    // encounters: each mon remembers where it was met
+    for (const m of all) {
+      const mk = D.mapsec[m.met];
+      if (!mk || FIRST_POS[mk] == null) continue;
+      const e = r.enc[mk];
+      if (!e || e.s === 'delayed' || (e.s === 'missed' && e.src !== 'manual') || (e.s === 'caught' && !e.mon)) {
+        r.enc[mk] = {s: 'caught', mon: normSp(m.species), nick: m.nickname, upd: ts, src: 'save', at}; nEnc++;
+      }
+    }
+    // deaths: whatever sits in the graveyard box
+    const gy = (s.boxes.find(b => b.box === st.deadBox) || {mons: []}).mons;
+    for (const m of gy) { const k = monKey(m); if (!r.deaths[k]) { r.deaths[k] = {species: m.species, nick: m.nickname, lv: m.level, ts, at}; nDead++; } }
+    // trainers: the save's own "beaten" flags, plus leaders from badges
+    const bset = new Set(s.beaten || []);
+    D.trainers.forEach(t => { if (t.vid != null && bset.has(t.vid) && !isBeat(r.beat[t.n])) { r.beat[t.n] = ts; nBeat++; } });
+    (s.badges || []).forEach((b, i) => {
+      if (!b || LEADERS[i] == null) return;
+      for (const n of [D.trainers[LEADERS[i]].n].concat(i === 7 ? D.trainers.filter(t => /^Leader #1 /.test(t.n)).map(t => t.n) : [])) if (!isBeat(r.beat[n])) { r.beat[n] = ts; nBeat++; }
+    });
+    // snapshot of the team for run comparisons
+    if (!r.snaps.some(x => x.save === s.save_index && x.trainer === s.trainer && x.party.length === s.party.length && x.party.every((p, i) => p[0] === s.party[i].species && p[1] === s.party[i].level)))
+      r.snaps.push({ts, save: s.save_index, trainer: s.trainer, badges: badgesOf(s) || 0, at, party: s.party.filter(m => !m.egg).map(m => [m.species, m.level, m.nickname])});
+    // progress only moves forward
+    const old = st.ti, oldPos = TPOS[old];
+    placeAtProgress();
+    if (st.placed && TPOS[st.ti] < oldPos) st.ti = old;
+    st.placed = true; mem.showTrainer = false;
+    r.upd = ts;
     touchSave(); touchState();
     $('#saveLbl').textContent = 'Update .sav';
-    toast(`Loaded ${s.party.length} in party, ${s.boxes.reduce((a, b) => a + b.mons.length, 0)} boxed · ${nb} badge${nb === 1 ? '' : 's'}`);
+    const bits = [`${s.party.length} in party, ${s.boxes.reduce((a, b) => a + b.mons.length, 0)} boxed`, `${badgesOf(s)} badges`];
+    if (nEnc) bits.push(`${nEnc} encounter${nEnc > 1 ? 's' : ''} logged`); if (nBeat) bits.push(`${nBeat} trainers ticked off`); if (nDead) bits.push(`${nDead} new in the graveyard`);
+    toast('Save loaded: ' + bits.join(' · '), 4500);
     rerender();
   } catch (e) { toast(e.message || 'Could not read that file'); }
 }
@@ -1063,6 +1764,12 @@ function bind() {
   $('#syncBtn').addEventListener('click', syncHelp);
   $('#savInput').addEventListener('change', e => { const f = e.target.files[0]; if (f) loadSav(f); e.target.value = ''; });
   document.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      const id = document.activeElement && document.activeElement.id;
+      if (id === 'encIn') { const b = document.querySelector('[data-act="enc-save"]'); if (b) encAction('enc-save', b.dataset.m); return; }
+      if (id === 'gkey') { doUnlock(); return; }
+      if (id === 'gtok') { doConnect(); return; }
+    }
     if (e.key === 'Escape' && $('#sheet').classList.contains('on')) closeSheet();
     else if (st.tab === 'battle' && !$('#sheet').classList.contains('on') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); }
   });
@@ -1070,6 +1777,13 @@ function bind() {
     const tg = e.target;
     if (tg.closest('[data-close]')) { closeSheet(); return; }
     if (mem.calc && tg.closest('#cb') && calcEvents(e)) return;
+    const lq = tg.closest('[data-lvq] button');
+    if (lq) {
+      const k = lq.parentElement.dataset.lvq, x = myMons().find(y => y.k === k); if (!x) return;
+      const v = Math.max(1, Math.min(100, lvOf(x) + +lq.dataset.d));
+      if (v === x.m.level) delete st.lvOver[x.k]; else st.lvOver[x.k] = v;
+      touchState(); renderBattle(); return;
+    }
     const lvb = tg.closest('[data-lv] button');
     if (lvb) {
       const id = lvb.parentElement.dataset.lv, x = myMons().find(y => y.id === id); if (!x) return;
@@ -1079,40 +1793,12 @@ function bind() {
     }
     const lvr = tg.closest('[data-lvreset]');
     if (lvr) { const x = myMons().find(y => y.id === lvr.dataset.lvreset); if (x) { delete st.lvOver[x.k]; touchState(); openMon(x.id); } return; }
+    const ep = tg.closest('[data-encpick]');
+    if (ep) { mem.encOpen = ep.dataset.m; mem.encVal = ep.dataset.encpick; redrawEnc(ep.dataset.m); return; }
+    const ee = tg.closest('[data-encedit]'); if (ee) { openEncEdit(ee.dataset.encedit); return; }
+    const ru = tg.closest('[data-run]'); if (ru) { openRunDetail(ru.dataset.run); return; }
     const a = tg.closest('[data-act]');
-    if (a) {
-      const act = a.dataset.act;
-      if (act === 'prev') step(-1); else if (act === 'next') step(1);
-      else if (act === 'pick') openPicker();
-      else if (act === 'plan') openPlan();
-      else if (act === 'pickme') openMePicker();
-      else if (act === 'load') $('#savInput').click();
-      else if (act === 'jump') { placeAtProgress(); touchState(); setTab('battle', true); toast('Jumped to your next fights'); }
-      else if (act === 'resetko') { const n = D.trainers[st.ti].n; delete st.fainted[n]; delete st.battle[n]; touchState(); renderBattle(); toast('Fight reset'); }
-      else if (act === 'ko') {
-        const j = +a.closest('[data-j]').dataset.j; const n = D.trainers[st.ti].n; const s = new Set(st.fainted[n] || []);
-        s.has(j) ? s.delete(j) : s.add(j);
-        if (s.size) st.fainted[n] = [...s].sort((p, q) => p - q); else delete st.fainted[n];
-        touchState(); renderBattle();
-      } else if (act === 'copyb') {
-        const txt = JSON.stringify({ekpocket: 2, state: Object.assign({upd: st.upd}, pick(st, STATE_F)), plans: st.plans, save: st.save, saveUpd: st.saveUpd});
-        const show = () => { $('#bk').innerHTML = `<label class="f">Backup text (select all and copy)</label><textarea readonly id="bkt">${esc(txt)}</textarea>`; $('#bkt').select(); };
-        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('Backup copied'), show); else show();
-      } else if (act === 'pasteb') {
-        $('#bk').innerHTML = `<label class="f">Paste backup text</label><textarea id="bki"></textarea><button class="btn pri" style="margin-top:8px" data-act="restore">Restore</button>`;
-      } else if (act === 'restore') {
-        try {
-          const o = JSON.parse($('#bki').value); if (!o.plans) throw 0;
-          for (const [n, p] of Object.entries(o.plans)) { st.plans[n] = Object.assign({}, p, {upd: Date.now()}); delete st.planDel[n]; touchPlan(n); }
-          if (o.state) { for (const k of STATE_F) if (o.state[k] !== undefined) st[k] = clone(o.state[k]); }
-          else { if (o.starter) st.starter = o.starter; if (o.deadBox) st.deadBox = o.deadBox; }
-          touchState();
-          if (o.save) { st.save = o.save; touchSave(); }
-          rerender(); toast(`Restored ${Object.keys(o.plans).length} plans${o.save ? ', your save' : ''} and settings`);
-        } catch (err) { toast("That doesn't look like an EK Pocket backup"); }
-      }
-      return;
-    }
+    if (a) { onAct(a.dataset.act, a); return; }
     const me = tg.closest('[data-me]'); if (me) { st.active = me.dataset.me; touchState(); renderBattle(); return; }
     const pm = tg.closest('[data-pickme]'); if (pm) { st.active = pm.dataset.pickme; touchState(); closeSheet(); renderBattle(); return; }
     const um = tg.closest('[data-useme]'); if (um) { st.active = um.dataset.useme; touchState(); mem.afterClose = null; closeSheet(); setTab('battle', true); return; }
@@ -1123,12 +1809,15 @@ function bind() {
     const sg = tg.closest('.seg button');
     if (sg && sg.parentElement.hasAttribute('data-starter')) { st.starter = sg.dataset.v; touchState(); renderTeam(); return; }
     if (sg && sg.parentElement.hasAttribute('data-dead')) { st.deadBox = +sg.dataset.v; touchState(); renderTeam(); return; }
-    if (sg && sg.parentElement.id === 'df') { st.dexF = sg.dataset.v; touchState(); renderDex(); return; }
+    if (sg && sg.parentElement.id === 'df') { st.dexF = sg.dataset.v; saveLocal(); renderDex(); return; }
+    if (sg && sg.parentElement.id === 'endRes') { $$('button', sg.parentElement).forEach(x => x.classList.toggle('on', x === sg)); return; }
     const foe = tg.closest('.foe'); if (foe && !tg.closest('button')) { openCalc(+foe.dataset.j); return; }
   });
   document.addEventListener('input', e => {
     const tg = e.target;
-    if (tg.id === 'dq') { st.dexQ = tg.value; touchState(); drawDex(); return; }
+    if (tg.id === 'dq') { st.dexQ = tg.value; saveLocal(); drawDex(); return; }
+    if (tg.id === 'gq') { mem.guideQ = tg.value; drawLibrary(); return; }
+    if (tg.id === 'encIn') { mem.encVal = tg.value; return; }
     const c = mem.calc; if (!c) return;
     if (tg.id === 'cMeHP') { sideState(c.t, 'me', calcMe().k).hp = +tg.value; touchState(); drawCalc(true); }
     else if (tg.id === 'cFoeHP') { sideState(c.t, 'foe', c.j).hp = +tg.value; touchState(); drawCalc(true); }
@@ -1144,14 +1833,74 @@ function bind() {
     }
   });
 }
+async function doUnlock() { const k = ($('#gkey') || {}).value || ''; if (await unlockGuides(k)) { toast('Guides unlocked'); rerender(); } }
+async function doConnect() {
+  const tok = ($('#gtok') || {}).value || ''; if (!tok.trim()) { toast('Paste your GitHub token first'); return; }
+  const b = document.querySelector('[data-act="gconnect"]'); if (b) { b.disabled = true; b.textContent = 'Connecting…'; }
+  const ok = await Gist.connect(tok);
+  if (ok) toast('Sync is on. Do the same on your other device.', 4000);
+  drawSyncCard();
+}
+function onAct(act, a) {
+  const t = D.trainers[st.ti];
+  if (act === 'prev') step(-1); else if (act === 'next') step(1);
+  else if (act === 'pick') openPicker();
+  else if (act === 'plan') openPlan();
+  else if (act === 'pickme') openMePicker();
+  else if (act === 'load') $('#savInput').click();
+  else if (act === 'beat') beatToggle();
+  else if (act === 'showtr') { mem.showTrainer = true; renderBattle(); }
+  else if (act === 'delayed') openDelayed();
+  else if (act === 'earlier') openEarlier();
+  else if (act === 'tocap') partyToCap();
+  else if (act.startsWith('enc-')) encAction(act, a.dataset.m);
+  else if (act === 'encclear') { delete st.run.enc[a.dataset.m]; touchRun(); closeSheet(); rerender(); }
+  else if (act === 'jump') { placeAtProgress(); touchState(); setTab('battle', true); toast('Jumped to your next fight'); }
+  else if (act === 'resetko') { delete st.fainted[t.n]; delete st.battle[t.n]; touchState(); renderBattle(); toast('Fight reset'); }
+  else if (act === 'ko') {
+    const j = +a.closest('[data-j]').dataset.j; const s = new Set(st.fainted[t.n] || []);
+    s.has(j) ? s.delete(j) : s.add(j);
+    if (s.size) st.fainted[t.n] = [...s].sort((p, q) => p - q); else delete st.fainted[t.n];
+    touchState(); renderBattle();
+  }
+  else if (act === 'endrun') openEndRun();
+  else if (act === 'endconfirm') endRun();
+  else if (act === 'allsnaps') { mem.allSnaps = true; renderRun(); }
+  else if (act === 'compare') { mem.compare = !mem.compare; renderRun(); }
+  else if (act === 'delrun') { st.runs = st.runs.filter(x => x.id !== a.dataset.id); touchState(); closeSheet(); renderRun(); toast('Run deleted'); }
+  else if (act === 'unlock') doUnlock();
+  else if (act === 'gconnect') doConnect();
+  else if (act === 'gsync') Gist.syncNow(true);
+  else if (act === 'gdisc') { Gist.disconnect(); drawSyncCard(); toast('Sync turned off on this device'); }
+  else if (act === 'copyb') {
+    const txt = JSON.stringify(Object.assign({ekpocket: 3}, payload()));
+    const show = () => { $('#bk').innerHTML = `<label class="f">Backup text (select all and copy)</label><textarea readonly id="bkt">${esc(txt)}</textarea>`; $('#bkt').select(); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('Backup copied'), show); else show();
+  } else if (act === 'pasteb') {
+    $('#bk').innerHTML = `<label class="f">Paste backup text</label><textarea id="bki"></textarea><button class="btn pri" style="margin-top:8px" data-act="restore">Restore</button>`;
+  } else if (act === 'restore') {
+    try {
+      const o = JSON.parse($('#bki').value);
+      if (o.ekpocket >= 3 && o.state) { applyPayload(mergePayload(payload(), o)); }
+      else if (o.plans) { // older backups
+        for (const [n, p] of Object.entries(o.plans)) { st.plans[n] = Object.assign({}, p, {upd: Date.now()}); delete st.planDel[n]; }
+        if (o.state) for (const k of STATE_F) if (o.state[k] !== undefined) st[k] = clone(o.state[k]);
+        if (o.save) { st.save = o.save; }
+        fixShape();
+      } else throw 0;
+      st.upd = Date.now(); st.saveUpd = Date.now(); writeLocalNow(); Sync.mark('state'); Sync.mark('save'); for (const n of Object.keys(st.plans)) Sync.mark('plan', n); Gist.changed();
+      rerender(); toast('Backup restored');
+    } catch (err) { toast("That doesn't look like an EK Pocket backup"); }
+  }
+}
 
 function migrate() {
-  if (st.v === 2) return;
+  if (st.v >= 3) return;
   if (st.active && /^(p\d|b\d+-\d+)$/.test(st.active)) { const x = myMons().find(y => y.id === st.active); st.active = x ? x.k : null; }
   if (st.save && !st.saveUpd) st.saveUpd = Date.now();
   for (const p of Object.values(st.plans)) if (!p.upd) p.upd = Date.now();
   if (st.placed || st.save || Object.keys(st.plans).length) st.upd = Date.now();
-  st.v = 2; writeLocalNow();
+  st.v = 3; writeLocalNow();
 }
 
 async function boot() {
@@ -1172,19 +1921,24 @@ async function boot() {
   indexData();
   migrate();
   if (st.save) $('#saveLbl').textContent = 'Update .sav';
-  if (!st.placed && !st.save && D.lastSave && st.ti === 0 && !st.upd) {
-    // nothing saved yet: guess progress from the last save's levels (mons sit at the next leader's cap)
-    const top = Math.max(...D.lastSave.party.map(m => m.level));
-    const li = LEADERS.find(i => { const c = capFor(i); return c && c.cap && c.cap >= top; });
-    if (li != null) { const a = D.trainers[li].a; st.ti = D.trainers.findIndex(t => t.a === a); }
+  if (!D.trainers[st.ti]) st.ti = order()[0];
+  if (!st.placed && !st.save && !st.upd) {
+    st.ti = order()[0];
+    if (D.lastSave) { // no save yet: guess progress from the last save's levels (mons sit at the next leader's cap)
+      const top = Math.max(...D.lastSave.party.map(m => m.level));
+      const li = LEADERS.find(i => { const c = capFor(i); return c && c.cap && c.cap >= top; });
+      if (li != null) { const ar = TL[TPOS[li]].a; st.ti = order().find(i => TL[TPOS[i]].a === ar); }
+    }
   }
-  if (st.ti >= D.trainers.length) st.ti = 0;
   $('#boot').remove();
   bind();
   setSync('local');
+  const gk = window.EK_GUIDE_KEY || st.guideKey;
+  if (gk) await unlockGuides(gk, true);
   setTab(st.tab || 'battle');
   if (st.calcOpen && st.tab === 'battle' && D.trainers[st.ti] && D.trainers[st.ti].n === st.calcOpen.n) openCalc(st.calcOpen.j);
   connectCloud();
+  if (Gist.on()) { Gist.start(); Gist.syncNow(); setSync('syncing'); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
   try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 }
