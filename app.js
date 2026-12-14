@@ -63,7 +63,7 @@
     return Object.assign(base, {
       bp, lo: Math.min(...rolls), hi: Math.max(...rolls), clo: Math.min(...crolls), chi: Math.max(...crolls),
       mx, hp, kills: rolls.filter(x => x >= hp).length, critKills: crolls.filter(x => x >= hp).length, n: rolls.length, ko,
-      immune: Math.max(...rolls) === 0,
+      immune: Math.max(...rolls) === 0, rolls, crolls, prio: mv.priority || 0, cat: mv.category,
     });
   }
   // full calc both ways
@@ -1147,10 +1147,10 @@ function fillSums(t, me) {
   });
 }
 function planCard(t, p) {
-  const steps = (p.steps || []).filter(s => s.txt || s.foe != null || s.me);
+  const steps = (p.steps || []).filter(s => s.kind || s.txt || s.foe != null || s.me);
   return `<div class="card plan"><div class="hd"><b>Battle plan</b><button class="btn sm" data-act="plan">Edit</button></div>
     ${p.lead || (p.team && p.team.length) ? `<div class="meta2">${p.lead ? `<span>Lead: <b style="color:var(--ink)">${esc(p.lead)}</b></span>` : ''}${p.team && p.team.length ? `<span>Team: ${p.team.map(esc).join(', ')}</span>` : ''}</div>` : ''}
-    ${steps.length ? `<ol class="steps">${steps.map(s => `<li><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : ''}
+    ${steps.length ? `<ol class="steps">${steps.map(s => s.kind ? `<li><div class="skb">${stepBody(t, s)}</div></li>` : `<li><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : ''}
     ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ''}</div>`;
 }
 
@@ -1162,10 +1162,10 @@ function openMePicker() {
 }
 
 // ================= calc sheet (every change is stored per fight)
-function openCalc(j) {
+function openCalc(j, mk) {
   const t = D.trainers[st.ti]; const me = activeMon();
   if (!me || !t.m[j]) { if (!me) toast('Load a save to calc with your team'); return; }
-  mem.calc = {t, j, k: me.k};
+  mem.calc = {t, j, k: (mk && alive().some(x => x.k === mk)) ? mk : me.k};
   if (!st.calcOpen || st.calcOpen.n !== t.n || st.calcOpen.j !== j) { st.calcOpen = {n: t.n, j}; touchState(); }
   openSheet('Damage calc', '<div id="cb"></div>', () => drawCalc());
 }
@@ -1184,13 +1184,14 @@ function drawCalc(resultsOnly) {
   let r;
   try { r = L.run(meO, foeInput(foeSet, t, c.j), f); } catch (e) { $('#cb').innerHTML = `<div class="empty">Calc error: ${esc(e.message)}</div>`; return; }
   const rows = (arr, mine) => arr.map(z => {
-    if (z.err || z.status) return `<div class="rl c st"><div class="rs">${mchip(shortMv(z.name))}<span class="pc mut">${z.err ? '?' : 'status'}</span><span class="kot"></span></div></div>`;
+    const add = mine && !z.err ? `<button class="addp" data-addmv="${esc(z.name)}" aria-label="Add ${esc(z.name)} to the battle plan">＋</button>` : '';
+    if (z.err || z.status) return `<div class="rl c st${mine ? ' mine' : ''}"><div class="rs">${mchip(shortMv(z.name))}<span class="pc mut">${z.err ? '?' : 'status'}</span><span class="kot"></span>${add}</div></div>`;
     const lo = 100 * z.lo / z.mx, hi = 100 * z.hi / z.mx, hpP = 100 * z.hp / z.mx;
     const kill = z.kills > 0, ck = !kill && z.critKills > 0;
     const cls = mine ? (kill ? ' kill' : '') : (kill ? ' ohko' : ck ? ' critko' : '');
     const tag = mine ? (esc(koShort(z.ko)) || '—') : kill ? (z.kills === z.n ? 'KILLS' : `kills ${z.kills}/${z.n}`) : ck ? 'crit kills' : (esc(koShort(z.ko)) || '—');
     const rollTxt = z.kills === z.n ? 'kills every roll' : z.kills ? `kills ${z.kills}/${z.n} rolls` : z.critKills ? `crit kills ${z.critKills}/${z.n}` : '';
-    return `<details class="rl c${mine ? ' mine' : ''}${cls}"><summary class="rs">${mchip(shortMv(z.name))}<span class="pc">${lo.toFixed(0)}–${hi.toFixed(0)}%</span><span class="kot">${tag}</span>
+    return `<details class="rl c${mine ? ' mine' : ''}${cls}"><summary class="rs">${mchip(shortMv(z.name))}<span class="pc">${lo.toFixed(0)}–${hi.toFixed(0)}%</span><span class="kot">${tag}</span>${add}
       <span class="dbar"><i class="rng" style="left:${Math.min(lo, 100)}%;width:${Math.max(1.5, Math.min(hi, 100) - Math.min(lo, 100))}%"></i><span class="hpm" style="left:calc(${Math.min(hpP, 100)}% - 1px)"></span></span></summary>
       <div class="rd"><div><b>Normal</b> ${z.lo}–${z.hi} HP <span>(${lo.toFixed(1)}–${hi.toFixed(1)}%)</span></div><div><b>Crit</b> ${z.clo}–${z.chi} HP <span>(${(100 * z.clo / z.mx).toFixed(1)}–${(100 * z.chi / z.mx).toFixed(1)}%)</span></div><div>${rollTxt ? rollTxt + ' · ' : ''}${esc(koShort(z.ko)) || 'no KO'} · target has ${z.hp}/${z.mx} HP</div></div></details>`;
   }).join('');
@@ -1198,7 +1199,7 @@ function drawCalc(resultsOnly) {
   const results = `<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>
     <div class="rh">You → ${esc(foeSet.s)}</div><div class="res c">${rows(r.mine, true)}</div>
     <div class="rh">${esc(foeSet.s)} → you <span class="lg"><i class="r"></i>kills you <i class="y"></i>crit kills</span></div><div class="res c">${rows(r.theirs, false)}</div>`;
-  if (resultsOnly) { $('#cres').innerHTML = results; $('#meHPv').textContent = `${meHP}/${meMax}`; $('#foeHPv').textContent = `${foeHP}/${foeMax}`; return; }
+  if (resultsOnly) { $('#cres').innerHTML = results; drawCalcPlan(); return; }
   const lv = lvOf(x);
   const opts = alive().map(y => `<option value="${esc(y.k)}" ${y.k === x.k ? 'selected' : ''}>${esc(label(y.m))} (${lvOf(y)})</option>`).join('');
   const fopts = t.m.map((m, i) => `<option value="${i}" ${i === c.j ? 'selected' : ''}>${esc(m.s)} (${m.l})</option>`).join('');
@@ -1212,14 +1213,14 @@ function drawCalc(resultsOnly) {
   const anyMods = (ms.b && Object.keys(ms.b).length) || (fs.b && Object.keys(fs.b).length) || ms.st != null || fs.st || ff.myRef || ff.myLS || ff.foeRef || ff.foeLS || ff.weather != null;
   $('#cb').innerHTML = `<div class="vs2 c">
     <div class="side2"><div class="who">${spr(x.m.species, 32)}<select id="cMe" aria-label="Your mon">${opts}</select></div>
-      <div class="hpline"><span class="lvw">Lv <input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}"></span><b id="meHPv">${meHP}/${meMax}</b></div>
-      <input type="range" id="cMeHP" min="1" max="${meMax}" value="${meHP}">
-      <div class="quick" data-q="me"><button data-p="100">Full</button><button data-p="50">50%</button><button data-p="25">25%</button></div></div>
+      <div class="lvr"><span class="mut">Lv</span><button class="sb" data-lvd="-1" aria-label="Level down">−</button><input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}" aria-label="Level"><button class="sb" data-lvd="1" aria-label="Level up">+</button></div>
+      ${lv !== x.m.level ? `<div class="mut sm2">save Lv ${x.m.level}</div>` : ''}
+      <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cMeHP" type="number" inputmode="numeric" min="1" max="${meMax}" value="${meHP}" aria-label="Your HP"><span class="mut">/ ${meMax}</span><button class="sb w" data-full="me">Full</button></div></div>
     <div class="side2"><div class="who">${spr(foeSet.s, 32)}<select id="cFoe" aria-label="Their mon">${fopts}</select></div>
-      <div class="hpline"><span class="itm">${esc(foeSet.i || 'No item')} · ${esc(foeSet.a)}</span><b id="foeHPv">${foeHP}/${foeMax}</b></div>
-      <input type="range" id="cFoeHP" min="1" max="${foeMax}" value="${foeHP}">
-      <div class="quick" data-q="foe"><button data-p="100">Full</button><button data-p="50">50%</button><button data-p="25">25%</button></div></div></div>
+      <div class="itm">${esc(foeSet.i || 'No item')} · ${esc(foeSet.a)}</div>
+      <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cFoeHP" type="number" inputmode="numeric" min="1" max="${foeMax}" value="${foeHP}" aria-label="Their HP"><span class="mut">/ ${foeMax}</span><button class="sb w" data-full="foe">Full</button></div></div></div>
     <div id="cres">${results}</div>
+    <div class="cplan" id="cplan"></div>
     <details class="mods" ${anyMods ? 'open' : ''}><summary>Boosts, status & field <span class="mut">▾</span></summary>
       <div class="bst"><span></span><b style="font-size:13px">You</b><b style="font-size:13px">Them</b>${boosts}</div>
       <label class="f">Your status</label>${stat('me', meSt)}
@@ -1228,16 +1229,46 @@ function drawCalc(resultsOnly) {
       <label class="f">Screens</label><div class="seg" data-scr>${[['myRef', 'Your Reflect'], ['myLS', 'Your Light Screen'], ['foeRef', 'Their Reflect'], ['foeLS', 'Their Light Screen']].map(([k, n]) => `<button class="${ff[k] ? 'on' : ''}" data-v="${k}">${n}</button>`).join('')}</div>
       <p class="mut" style="font-size:12.5px">Badge boosts for this point in the game are applied automatically (${esc(BADGE_TXT[t.b])}). HP, boosts and status are remembered for this fight; “Reset fight” on the trainer page clears them.</p>
     </details>`;
+  drawCalcPlan();
 }
 function calcEvents(e) {
   const c = mem.calc; if (!c) return false;
   const tg = e.target, t = c.t;
-  const q = tg.closest('.quick button');
-  if (q) {
-    const side = q.parentElement.dataset.q, p = +q.dataset.p;
-    if (side === 'me') { const x = calcMe(); const mx = L.mkMon(meInput(x, null, {curHP: undefined})).maxHP(); const v = Math.max(1, Math.floor(mx * p / 100)); sideState(t, 'me', x.k).hp = v; $('#cMeHP').value = v; }
-    else { const mx = L.mkMon(foeInput(t.m[c.j])).maxHP(); const v = Math.max(1, Math.floor(mx * p / 100)); const s = sideState(t, 'foe', c.j); if (p === 100) delete s.hp; else s.hp = v; $('#cFoeHP').value = v; }
-    touchState(); drawCalc(true); return true;
+  const ad = tg.closest('[data-addmv]');
+  if (ad) {
+    e.preventDefault();
+    const x = calcMe();
+    addStep(t, {kind: 'move', foe: c.j, me: label(x.m), mk: x.k, mv: ad.dataset.addmv, txt: ''});
+    toast(`Added to plan: ${label(x.m)} · ${shortMv(ad.dataset.addmv)}`, 1600); drawCalcPlan(); return true;
+  }
+  const sw = tg.closest('[data-addsw]');
+  if (sw) {
+    const y = alive().find(z => z.k === sw.dataset.addsw); if (!y) return true;
+    addStep(t, {kind: 'switch', foe: c.j, me: label(y.m), mk: y.k, txt: ''});
+    c.k = y.k; st.active = y.k; touchState(); drawCalc();
+    toast(`Added to plan: switch to ${label(y.m)}. The calc now shows ${label(y.m)}.`, 2200); return true;
+  }
+  const pd = tg.closest('[data-pdel]');
+  if (pd) { const p = st.plans[t.n]; if (p) { p.steps.splice(+pd.dataset.pdel, 1); savePlanObj(t, p); } drawCalcPlan(); return true; }
+  const pg = tg.closest('[data-pgo]');
+  if (pg) {
+    const s = (st.plans[t.n] || {steps: []}).steps[+pg.dataset.pgo]; if (!s) return true;
+    const y = stepMon(s); if (y) { c.k = y.k; st.active = y.k; }
+    if (s.foe != null && t.m[s.foe]) { c.j = s.foe; st.calcOpen = {n: t.n, j: c.j}; }
+    touchState(); drawCalc(); $('#sheetPn').scrollTop = 0; return true;
+  }
+  if (tg.closest('[data-openplan]')) { closeSheet(); openPlan(); return true; }
+  const lvb = tg.closest('[data-lvd]');
+  if (lvb) {
+    const y = calcMe(); const v = Math.max(1, Math.min(100, lvOf(y) + +lvb.dataset.lvd));
+    if (v === y.m.level) delete st.lvOver[y.k]; else st.lvOver[y.k] = v;
+    touchState(); drawCalc(); return true;
+  }
+  const fu = tg.closest('[data-full]');
+  if (fu) {
+    if (fu.dataset.full === 'me') { const y = calcMe(); sideState(t, 'me', y.k).hp = L.mkMon(meInput(y, null, {curHP: undefined})).maxHP(); }
+    else delete sideState(t, 'foe', c.j).hp;
+    touchState(); drawCalc(); return true;
   }
   const b = tg.closest('.stp button');
   if (b && b.parentElement.dataset.b) {
@@ -1262,6 +1293,60 @@ function calcEvents(e) {
   return false;
 }
 
+
+// ================= plan steps built from the calc (move or switch), shown with live damage both ways
+function savePlanObj(t, p) {
+  if (!p.lead && !(p.team || []).length && !p.steps.length && !p.notes) { delete st.plans[t.n]; st.planDel[t.n] = Date.now(); }
+  else { p.upd = Date.now(); p.area = t.a; st.plans[t.n] = p; delete st.planDel[t.n]; }
+  touchPlan(t.n);
+}
+function addStep(t, step) {
+  const p = st.plans[t.n] ? clone(st.plans[t.n]) : {lead: '', team: [], steps: [], notes: ''};
+  p.steps = (p.steps || []).filter(s => s.kind || s.txt || s.me || s.foe != null);
+  if (!p.lead && !p.steps.length) p.lead = step.me;
+  if (!(p.team || []).includes(step.me)) p.team = (p.team || []).concat(step.me);
+  p.steps.push(step);
+  savePlanObj(t, p);
+}
+function stepMon(s) { const a = alive(); return (s.mk && a.find(x => x.k === s.mk)) || a.find(x => label(x.m) === s.me) || null; }
+function stepInfo(t, s) {
+  const x = stepMon(s), m = s.foe != null ? t.m[s.foe] : null; if (!x || !m) return null;
+  try {
+    const r = L.run(meInput(x, t), foeInput(m, t, s.foe), fieldOf(t));
+    const mine = s.kind === 'move' ? r.mine.find(z => z.name === s.mv || z.name === L.fixMove(s.mv)) : null;
+    const theirs = r.theirs.filter(z => !z.status && !z.err).sort((a, b) => b.hi - a.hi);
+    return {x, m, mine, theirs, r};
+  } catch (e) { return null; }
+}
+const pctR = z => `${Math.round(100 * z.lo / z.mx)}–${Math.round(100 * z.hi / z.mx)}%`;
+function theirTxt(z) { const k = z.kills > 0 ? 'k' : z.critKills > 0 ? 'c' : ''; return `<span class="tho ${k}">${esc(shortMv(z.name))} ${pctR(z)}${k === 'k' ? ' · kills' : k === 'c' ? ' · crit kills' : ''}</span>`; }
+function stepBody(t, s) {
+  const inf = stepInfo(t, s), m = s.foe != null ? t.m[s.foe] : null;
+  const who = inf ? label(inf.x.m) : (s.me || '?');
+  let h = `<div class="sh1">${inf ? spr(inf.x.m.species, 26) : ''}<span>${s.kind === 'switch' ? `⇄ Switch to <strong>${esc(who)}</strong>` : `<strong>${esc(who)}</strong> · ${esc(shortMv(s.mv))}`}${m ? ` <span class="mut">vs ${esc(m.s)}</span>` : ''}</span></div>`;
+  if (inf) {
+    let d = '';
+    if (s.kind === 'move' && inf.mine) {
+      const z = inf.mine;
+      d += z.status ? `<span class="you">status move</span>` : `<span class="you">${pctR(z)}${z.kills === z.n ? ' · KOs' : z.kills ? ` · KOs ${z.kills}/${z.n}` : koShort(z.ko) ? ' · ' + esc(koShort(z.ko)) : ''}</span>`;
+      d += `<span class="sp">${inf.r.sMe > inf.r.sFoe ? 'you move first' : inf.r.sMe < inf.r.sFoe ? 'they move first' : 'speed tie'}</span>`;
+    }
+    d += `<span class="lbl">${s.kind === 'switch' ? 'Takes coming in:' : 'Their options:'}</span>${inf.theirs.slice(0, 3).map(theirTxt).join('') || '<span class="mut">no damaging moves</span>'}`;
+    h += `<div class="sd">${d}</div>`;
+  }
+  if (s.txt) h += `<div class="nt">${esc(s.txt)}</div>`;
+  return h;
+}
+function drawCalcPlan() {
+  const c = mem.calc, el = $('#cplan'); if (!c || !el) return;
+  const t = c.t, p = st.plans[t.n], x = calcMe();
+  const steps = p ? p.steps.filter(s => s.kind || s.txt || s.me || s.foe != null) : [];
+  const others = alive().filter(y => y.k !== x.k);
+  el.innerHTML = `<div class="cph"><b>Battle plan</b><span class="mut">${steps.length ? `${steps.length} step${steps.length > 1 ? 's' : ''}` : 'tap ＋ on a move'}</span><button class="btn sm" data-openplan>Edit plan</button></div>
+    <div class="swr"><span class="mut">⇄ Add a switch to</span><div class="swl">${others.map(y => `<button data-addsw="${esc(y.k)}">${spr(y.m.species, 26)}${esc(label(y.m))}</button>`).join('')}</div></div>
+    ${steps.length ? `<div class="psl">${steps.map((s, i) => `<div class="pst"><span class="pnum">${i + 1}</span><button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc">${s.kind ? stepBody(t, s) : `<div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}`}</button><button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
+}
+
 // ================= plan editor
 function openPlan() {
   const t = D.trainers[st.ti];
@@ -1269,7 +1354,7 @@ function openPlan() {
   if (!p.steps.length) p.steps = [{foe: 0, me: '', txt: ''}];
   const names = [...new Set(alive().map(x => label(x.m)))];
   const save = () => {
-    const clean = Object.assign({}, p, {steps: p.steps.filter(s => s.txt || s.me || s.foe != null), upd: Date.now(), area: t.a});
+    const clean = Object.assign({}, p, {steps: p.steps.filter(s => s.kind || s.txt || s.me || s.foe != null), upd: Date.now(), area: t.a});
     if (!clean.lead && !clean.team.length && !clean.steps.length && !clean.notes) { if (st.plans[t.n]) { delete st.plans[t.n]; st.planDel[t.n] = Date.now(); } }
     else { st.plans[t.n] = clean; delete st.planDel[t.n]; }
     touchPlan(t.n); const el = $('#psaved'); if (el) el.textContent = 'Saved ✓';
@@ -1280,11 +1365,13 @@ function openPlan() {
       <label class="f">Lead</label><select id="pLead"><option value="">—</option>${names.map(n => `<option ${n === p.lead ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
       <label class="f">Team for this fight</label><div class="chips">${alive().map(x => `<button class="${team.has(label(x.m)) ? 'on' : ''}" data-team="${esc(label(x.m))}">${spr(x.m.species, 36)}${esc(label(x.m))}</button>`).join('')}</div>
       <label class="f">Order & switches</label>
-      ${p.steps.map((s, i) => `<div class="stp2" data-i="${i}"><div class="r1"><b>${i + 1}</b>
+      ${p.steps.map((s, i) => s.kind ? `<div class="stp2 k" data-i="${i}"><div class="r1"><b>${i + 1}</b><div class="grow skb">${stepBody(t, s)}</div><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div>
+        <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="Note (optional)"><button class="btn sm" data-calc>Calc</button></div></div>` : `<div class="stp2" data-i="${i}"><div class="r1"><b>${i + 1}</b>
         <select data-k="foe" aria-label="Their mon"><option value="">their mon —</option>${t.m.map((m, j) => `<option value="${j}" ${s.foe === j ? 'selected' : ''}>vs ${esc(m.s)}</option>`).join('')}</select>
         <select data-k="me" aria-label="Your mon"><option value="">your mon —</option>${names.map(n => `<option ${n === s.me ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
         <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="e.g. Brick Break x2, switch to Horsea on Sludge Bomb"><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>`).join('')}
-      <div class="row wrap"><button class="btn sm" data-add>＋ Add step</button><button class="btn sm" data-fill>Fill one step per enemy</button></div>
+      <div class="row wrap"><button class="btn sm pri" data-fromcalc>＋ Add from calc</button><button class="btn sm" data-add>＋ Note step</button><button class="btn sm" data-fill>One step per enemy</button></div>
+      <p class="mut" style="font-size:12.5px;margin:6px 2px 0">In the calc, tap ＋ on a move or pick “Add a switch to”. Steps show the damage both ways for your current HP and levels.</p>
       <label class="f">Notes</label><textarea id="pNotes" placeholder="Items to buy, Rare Candy timing, what to do if they crit…">${esc(p.notes)}</textarea>
       <div class="row" style="margin-top:12px"><span class="saved grow" id="psaved">Changes save automatically</span>${st.plans[t.n] ? '<button class="btn sm" data-clear>Delete plan</button>' : ''}<button class="btn pri" data-close>Done</button></div>`;
   };
@@ -1306,6 +1393,14 @@ function openPlan() {
       else if (tg.hasAttribute('data-del')) p.steps.splice(i, 1);
       else if (tg.hasAttribute('data-add')) p.steps.push({foe: null, me: '', txt: ''});
       else if (tg.hasAttribute('data-fill')) { const have = new Set(p.steps.map(s => s.foe)); t.m.forEach((_, j) => { if (!have.has(j)) p.steps.push({foe: j, me: '', txt: ''}); }); p.steps = p.steps.filter(s => s.foe != null || s.me || s.txt); }
+      else if (tg.hasAttribute('data-calc') || tg.hasAttribute('data-fromcalc')) {
+        save();
+        const s = i >= 0 ? p.steps[i] : null;
+        let j = s && s.foe != null ? s.foe : null;
+        if (j == null) { const have = new Set(p.steps.map(x => x.foe)); j = t.m.findIndex((_, k) => !have.has(k)); if (j < 0) j = 0; }
+        const y = s ? stepMon(s) : null;
+        mem.afterClose = null; closeSheet(); openCalc(j, y ? y.k : null); return;
+      }
       else if (tg.hasAttribute('data-clear')) { delete st.plans[t.n]; st.planDel[t.n] = Date.now(); touchPlan(t.n); closeSheet(); renderBattle(); toast('Plan deleted'); return; }
       else return;
       save(); draw();
@@ -1814,13 +1909,18 @@ function bind() {
     if (tg.id === 'gq') { mem.guideQ = tg.value; drawLibrary(); return; }
     if (tg.id === 'encIn') { mem.encVal = tg.value; return; }
     const c = mem.calc; if (!c) return;
-    if (tg.id === 'cMeHP') { sideState(c.t, 'me', calcMe().k).hp = +tg.value; touchState(); drawCalc(true); }
-    else if (tg.id === 'cFoeHP') { sideState(c.t, 'foe', c.j).hp = +tg.value; touchState(); drawCalc(true); }
+    if (tg.id === 'cMeHP' || tg.id === 'cFoeHP') {
+      const v = parseInt(tg.value, 10); if (isNaN(v)) return;
+      const hp = Math.max(1, Math.min(+tg.max, v));
+      if (tg.id === 'cMeHP') sideState(c.t, 'me', calcMe().k).hp = hp; else sideState(c.t, 'foe', c.j).hp = hp;
+      touchState(); drawCalc(true);
+    }
   });
   document.addEventListener('change', e => {
     const tg = e.target, c = mem.calc; if (!c) return;
     if (tg.id === 'cMe') { c.k = tg.value; st.active = tg.value; touchState(); drawCalc(); }
     else if (tg.id === 'cFoe') { c.j = +tg.value; st.calcOpen = {n: c.t.n, j: c.j}; touchState(); drawCalc(); }
+    else if (tg.id === 'cMeHP' || tg.id === 'cFoeHP') { const v = parseInt(tg.value, 10); tg.value = isNaN(v) ? tg.max : Math.max(1, Math.min(+tg.max, v)); }
     else if (tg.id === 'cLv') {
       const x = calcMe(); const v = Math.max(1, Math.min(100, +tg.value || 1));
       if (v === x.m.level) delete st.lvOver[x.k]; else st.lvOver[x.k] = v;
