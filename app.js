@@ -994,8 +994,7 @@ function renderBattle() {
   chips.push(`<span class="chip">${AI_TXT[t.ai] || 'AI ' + t.ai}</span>`);
   chips.push(`<span class="chip">${BADGE_TXT[t.b] || ''}</span>`);
   if (cap && cap.cap) chips.push(`<span class="chip cap">Cap ${cap.cap} · ${esc(cap.who)}</span>`);
-  const mine = alive().filter(x => x.party);
-  const extra = me && !me.party ? [me] : [];
+  const mine = alive();
   h += `<div class="th${isB ? ' done' : ''}">
     <div class="thnav"><button class="navb" data-act="prev" aria-label="Previous trainer">‹</button>
       <button class="tname" data-act="pick"><span class="n">${esc(t.n)}</span><span class="a">${esc(t.a)} ▾</span></button>
@@ -1005,10 +1004,9 @@ function renderBattle() {
     <button class="beat${isB ? ' on' : ''}" data-act="beat">${isB ? '✓ Beaten · tap to undo' : 'Beat · next trainer ›'}</button></div>`;
   if (plan) h += planCard(t, plan);
   else h += `<button class="planbtn" data-act="plan">＋ Plan this fight</button>`;
-  h += `<div class="mine"><div class="hd"><span>Your active mon</span><span>${st.save ? 'from your save' : curSave() ? 'from your last save' : ''}</span></div><div class="strip">`;
+  h += `<div class="mine"><div class="hd"><span>Your mons <span class="ptyk"><i></i>party</span></span><span>${st.save ? 'from your save' : curSave() ? 'from your last save' : ''}</span></div><div class="strip${mine.length > 4 ? ' two' : ''}" id="mstrip">`;
   if (!curSave()) h += `<button class="mm more" data-act="load" style="width:auto;padding:10px 14px">Load your .sav to see calcs vs your team</button>`;
-  for (const x of mine.concat(extra)) h += monTile(x, me && x.k === me.k, t);
-  if (curSave()) h += `<button class="mm more" data-act="pickme">Box…</button>`;
+  for (const x of mine) h += monTile(x, me && x.k === me.k, t, mine.length > 4 ? 40 : 48);
   h += `</div>${levelRow(me)}</div>`;
   h += `<div class="foes">`;
   t.m.forEach((m, j) => {
@@ -1034,6 +1032,8 @@ function renderBattle() {
   if (t.d) h += `<p class="mut" style="font-size:12.5px;margin:8px 4px 0">Doubles: the next-mon guesses use your selected mon as the one on the field.</p>`;
   h += `</div><div class="tot"><span>Total EXP <b>+${totalXp.toLocaleString()}</b></span>${touched ? '<button class="resetk" data-act="resetko">Reset fight</button>' : ''}</div>`;
   $('#v-battle').innerHTML = h;
+  const ms = $('#mstrip'), on = ms && ms.querySelector('.mm.on');
+  if (on) ms.scrollLeft = Math.max(0, on.offsetLeft - ms.clientWidth / 2 + on.offsetWidth / 2);
   if (me) setTimeout(() => fillSums(t, me), 0);
 }
 function partyToCap() {
@@ -1121,9 +1121,9 @@ function openPicker() {
 }
 function gotoTrainer(i) { st.ti = i; mem.showTrainer = false; touchState(); closeSheet(); setTab('battle', true); window.scrollTo({top: 0}); }
 // ================= small mon tiles, quick sums, plan card
-function monTile(x, on, t) {
+function monTile(x, on, t, px = 48) {
   const m = x.m, hp = hpFrac(x, t), lv = lvOf(x);
-  return `<button class="mm${on ? ' on' : ''}" data-me="${esc(x.k)}">${spr(m.species, 48)}<span class="nm">${esc(label(m))}</span><span class="lv">Lv${lv}${lv !== m.level ? '<b class="up">↑</b>' : ''}</span><span class="hpb"><i class="${hp < .2 ? 'r' : hp < .5 ? 'y' : ''}" style="width:${Math.round(hp * 100)}%"></i></span></button>`;
+  return `<button class="mm${on ? ' on' : ''}${x.party ? ' pty' : ''}" data-me="${esc(x.k)}">${spr(m.species, px)}<span class="nm">${esc(label(m))}</span><span class="lv">Lv${lv}${lv !== m.level ? '<b class="up">↑</b>' : ''}</span><span class="hpb"><i class="${hp < .2 ? 'r' : hp < .5 ? 'y' : ''}" style="width:${Math.round(hp * 100)}%"></i></span></button>`;
 }
 function fillSums(t, me) {
   if (D.trainers[st.ti] !== t) return;
@@ -1169,6 +1169,7 @@ function openCalc(j) {
   if (!st.calcOpen || st.calcOpen.n !== t.n || st.calcOpen.j !== j) { st.calcOpen = {n: t.n, j}; touchState(); }
   openSheet('Damage calc', '<div id="cb"></div>', () => drawCalc());
 }
+const shortMv = n => String(n).replace(/^Hidden Power /, 'HP ');
 function calcMe() { const c = mem.calc; return myMons().find(y => y.k === c.k) || activeMon(); }
 function drawCalc(resultsOnly) {
   const c = mem.calc; if (!c) return;
@@ -1183,19 +1184,20 @@ function drawCalc(resultsOnly) {
   let r;
   try { r = L.run(meO, foeInput(foeSet, t, c.j), f); } catch (e) { $('#cb').innerHTML = `<div class="empty">Calc error: ${esc(e.message)}</div>`; return; }
   const rows = (arr, mine) => arr.map(z => {
-    if (z.err) return `<div class="rl st"><div class="mn">${mchip(z.name)}</div><div class="pc mut">?</div></div>`;
-    if (z.status) return `<div class="rl st"><div class="mn">${mchip(z.name)}</div><div class="pc mut">status</div></div>`;
+    if (z.err || z.status) return `<div class="rl c st"><div class="rs">${mchip(shortMv(z.name))}<span class="pc mut">${z.err ? '?' : 'status'}</span><span class="kot"></span></div></div>`;
     const lo = 100 * z.lo / z.mx, hi = 100 * z.hi / z.mx, hpP = 100 * z.hp / z.mx;
-    const kill = z.kills > 0;
+    const kill = z.kills > 0, ck = !kill && z.critKills > 0;
+    const cls = mine ? (kill ? ' kill' : '') : (kill ? ' ohko' : ck ? ' critko' : '');
+    const tag = mine ? (esc(koShort(z.ko)) || '—') : kill ? (z.kills === z.n ? 'KILLS' : `kills ${z.kills}/${z.n}`) : ck ? 'crit kills' : (esc(koShort(z.ko)) || '—');
     const rollTxt = z.kills === z.n ? 'kills every roll' : z.kills ? `kills ${z.kills}/${z.n} rolls` : z.critKills ? `crit kills ${z.critKills}/${z.n}` : '';
-    return `<div class="rl${mine ? ' mine' : ''}${kill ? ' kill' : ''}"><div class="mn">${mchip(z.name)}</div><div class="pc">${lo.toFixed(1)}–${hi.toFixed(1)}%</div>
-      <div class="dbar"><i class="rng" style="left:${Math.min(lo, 100)}%;width:${Math.max(1.5, Math.min(hi, 100) - Math.min(lo, 100))}%;opacity:1"></i><i class="rng" style="left:0;width:${Math.min(lo, 100)}%;opacity:.35"></i><span class="hpm" style="left:calc(${Math.min(hpP, 100)}% - 1px)"></span></div>
-      <div class="ko"><span class="kot">${esc(koShort(z.ko)) || '—'}</span><span>${z.lo}–${z.hi} dmg${rollTxt ? ' · ' + rollTxt : ''} · crit ${Math.round(100 * z.clo / z.mx)}–${Math.round(100 * z.chi / z.mx)}%</span></div></div>`;
+    return `<details class="rl c${mine ? ' mine' : ''}${cls}"><summary class="rs">${mchip(shortMv(z.name))}<span class="pc">${lo.toFixed(0)}–${hi.toFixed(0)}%</span><span class="kot">${tag}</span>
+      <span class="dbar"><i class="rng" style="left:${Math.min(lo, 100)}%;width:${Math.max(1.5, Math.min(hi, 100) - Math.min(lo, 100))}%"></i><span class="hpm" style="left:calc(${Math.min(hpP, 100)}% - 1px)"></span></span></summary>
+      <div class="rd">${z.lo}–${z.hi} dmg (${lo.toFixed(1)}–${hi.toFixed(1)}%) · crit ${Math.round(100 * z.clo / z.mx)}–${Math.round(100 * z.chi / z.mx)}%${rollTxt ? ' · ' + rollTxt : ''} · ${esc(koShort(z.ko)) || 'no KO'}</div></details>`;
   }).join('');
   const sp = r.sMe > r.sFoe ? ['f', 'You move first'] : r.sMe < r.sFoe ? ['s', 'They move first'] : ['t', 'Speed tie'];
-  const results = `<div class="spd ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>
-    <h3>Your ${esc(label(x.m))} → ${esc(foeSet.s)}</h3><div class="res">${rows(r.mine, true)}</div>
-    <h3>${esc(foeSet.s)} → your ${esc(label(x.m))}</h3><div class="res">${rows(r.theirs, false)}</div>`;
+  const results = `<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>
+    <div class="rh">You → ${esc(foeSet.s)}</div><div class="res c">${rows(r.mine, true)}</div>
+    <div class="rh">${esc(foeSet.s)} → you <span class="lg"><i class="r"></i>kills you <i class="y"></i>crit kills</span></div><div class="res c">${rows(r.theirs, false)}</div>`;
   if (resultsOnly) { $('#cres').innerHTML = results; $('#meHPv').textContent = `${meHP}/${meMax}`; $('#foeHPv').textContent = `${foeHP}/${foeMax}`; return; }
   const lv = lvOf(x);
   const opts = alive().map(y => `<option value="${esc(y.k)}" ${y.k === x.k ? 'selected' : ''}>${esc(label(y.m))} (${lvOf(y)})</option>`).join('');
@@ -1208,15 +1210,13 @@ function drawCalc(resultsOnly) {
     <div class="stp" data-b="foe:${k}"><button data-d="-1">−</button><b>${bv(fs, k)}</b><button data-d="1">+</button></div>`).join('');
   const wNow = ff.weather != null ? ff.weather : (t.w || '');
   const anyMods = (ms.b && Object.keys(ms.b).length) || (fs.b && Object.keys(fs.b).length) || ms.st != null || fs.st || ff.myRef || ff.myLS || ff.foeRef || ff.foeLS || ff.weather != null;
-  $('#cb').innerHTML = `<div class="vs2">
-    <div class="side2"><div class="who">${spr(x.m.species, 40)}<select id="cMe" aria-label="Your mon">${opts}</select></div>
-      <div class="row"><span class="mut" style="font-size:13px">Level</span><input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}">${lv !== x.m.level ? `<span class="mut" style="font-size:12px">save ${x.m.level}</span>` : ''}</div>
-      <div class="hpline"><span>HP</span><b id="meHPv">${meHP}/${meMax}</b></div>
+  $('#cb').innerHTML = `<div class="vs2 c">
+    <div class="side2"><div class="who">${spr(x.m.species, 32)}<select id="cMe" aria-label="Your mon">${opts}</select></div>
+      <div class="hpline"><span class="lvw">Lv <input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}"></span><b id="meHPv">${meHP}/${meMax}</b></div>
       <input type="range" id="cMeHP" min="1" max="${meMax}" value="${meHP}">
       <div class="quick" data-q="me"><button data-p="100">Full</button><button data-p="50">50%</button><button data-p="25">25%</button></div></div>
-    <div class="side2"><div class="who">${spr(foeSet.s, 40)}<select id="cFoe" aria-label="Their mon">${fopts}</select></div>
-      <div class="row mut" style="font-size:13px">${esc(foeSet.i || 'No item')} · ${esc(foeSet.a)}</div>
-      <div class="hpline"><span>HP</span><b id="foeHPv">${foeHP}/${foeMax}</b></div>
+    <div class="side2"><div class="who">${spr(foeSet.s, 32)}<select id="cFoe" aria-label="Their mon">${fopts}</select></div>
+      <div class="hpline"><span class="itm">${esc(foeSet.i || 'No item')} · ${esc(foeSet.a)}</span><b id="foeHPv">${foeHP}/${foeMax}</b></div>
       <input type="range" id="cFoeHP" min="1" max="${foeMax}" value="${foeHP}">
       <div class="quick" data-q="foe"><button data-p="100">Full</button><button data-p="50">50%</button><button data-p="25">25%</button></div></div></div>
     <div id="cres">${results}</div>
