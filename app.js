@@ -1561,7 +1561,7 @@ function planCard(t, p) {
   return `<div class="card plan"><div class="hd"><b>Battle plan</b><span class="grow"></span><button class="ib" data-planadd aria-label="Start another plan for this fight">＋</button><button class="btn sm" data-act="plan">Edit</button><button class="ib" data-planmin="${esc(t.n)}" aria-label="Minimise plan">▾</button></div>
     ${all.length > 1 ? `<div class="ptabs">${all.map(x => `<button class="${x.active ? 'on' : ''}" data-plansw="${x.pid || 1}">${esc(planName(t.n, x))}</button>`).join('')}</div>` : ''}
     ${p.lead || (p.team && p.team.length) ? `<div class="meta2">${p.lead ? `<span>Lead: <b style="color:var(--ink)">${esc(p.lead)}</b></span>` : ''}${p.team && p.team.length ? `<span>Team: ${p.team.map(esc).join(', ')}</span>` : ''}</div>` : ''}
-    ${steps.length ? `<ol class="steps">${steps.map((s, i) => s.kind ? `<li><div class="skb">${stepBody(t, s, sim[i])}</div></li>` : `<li><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
+    ${steps.length ? `<ol class="steps">${steps.map((s, i) => s.kind ? `<li class="sxw${sxOpen(t, s, i)}" data-sx="${esc(stepKey(t, s, i))}"><div class="skb">${stepBody(t, s, sim[i])}</div>${stepDetail(t, s, sim[i], i, 'card')}</li>` : `<li><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
     ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ''}</div>`;
 }
 
@@ -1841,6 +1841,31 @@ function pickTxt(p) {
   const dmg = z.status || z.err ? (z.reactive ? 'reactive' : 'status') : `${pctR(z)}${k === 'k' ? ` · kills${z.kills === z.n ? '' : ' ' + killTxt(z)}` : k === 'c' ? ' · crit kills' : ''}`;
   return `<span class="tho ${k}"><span class="tn">${esc(shortMv(z.name))}</span> ${dmg}${why ? `<span class="why">${why}</span>` : ''}</span>`;
 }
+// tap a step to see every number behind it
+const stepKey = (t, s, i) => [t.n, i, s.kind, s.mv || '', s.mk || s.me || ''].join('|');
+function stepDetail(t, s, inf, i, ctx) {
+  if (!inf || !inf.r) return '';
+  const r = inf.r, me = r.me, fo = r.foe, f = fieldOf(t);
+  const hr = h => h[0] === h[1] ? `${h[0]}` : `${h[0]}–${h[1]}`;
+  const monLine = (who, p, h0, h1, spd) => `<div class="sdr"><b>${who}</b> ${esc(p.name)} Lv${p.level} · ${esc(p.nature || '')} · ${esc(p.ability || '—')}${p.item ? ` · ◆ ${esc(p.item)}` : ''}
+    <div class="mut">HP ${hr(h0)} → ${hr(h1)} of ${p.maxHP()} · Atk ${p.stats.atk} · Def ${p.stats.def} · SpA ${p.stats.spa} · SpD ${p.stats.spd} · Spe ${spd}</div></div>`;
+  let h = monLine('You', me, inf.hx0, inf.hx1, r.sMe) + monLine('Them', fo, inf.hf0, inf.hf1, r.sFoe);
+  h += `<div class="sdr">${r.sMe > r.sFoe ? 'You move first' : r.sMe < r.sFoe ? 'They move first' : 'Speed tie'} (${r.sMe} vs ${r.sFoe})${f.weather ? ` · ${esc(f.weather)}` : ''}${t.d ? ' · doubles' : ''}${BADGE_TXT[t.b] ? ` · ${esc(BADGE_TXT[t.b])}` : ''}</div>`;
+  const row = (z, tag) => z.status || z.err
+    ? `<div class="sdm"><span class="tn">${esc(z.name)}</span> <span class="mut">${z.err ? 'no calc' : z.reactive ? 'reactive' : 'status'}</span>${tag}${z.note ? `<div class="mut sm2">${esc(z.note)}</div>` : ''}</div>`
+    : `<div class="sdm${z.kills > 0 ? ' k' : z.critKills > 0 ? ' c' : ''}"><span class="tn">${esc(z.name)}</span> ${z.lo}–${z.hi} HP <span class="mut">(${pctR(z)})</span> · crit ${z.clo}–${z.chi}${z.kills ? ` · kills ${killTxt(z)}` : ''}${z.critKills ? ` · crit kills ${killTxt(z, 1)}` : ''}${z.ko ? ` · ${esc(z.ko)}` : ''}${tag}${z.note ? `<div class="mut sm2">${esc(z.note)}</div>` : ''}</div>`;
+  if (s.kind === 'move' && inf.mine) h += `<div class="sdh">Your ${esc(inf.mine.name)} <span class="mut">vs ${me.curHP() === me.maxHP() && fo.curHP() === fo.maxHP() ? 'full HP' : `${fo.curHP()} HP`}</span></div>` + row(inf.mine, '');
+  const pk = new Map((inf.picks || []).filter(p => p.z).map(p => [p.z.name, p]));
+  const why = p => !p ? '<span class="why0">unlikely</span>' : `<span class="why">${p.why === 'kill' ? (p.p >= 1 ? 'sees kill' : `sees kill ${Math.round(p.p * 100)}%`) : p.why === 'best' ? 'top damage' : p.why === 'maybe' ? 'may roll top' : p.why === 'random' ? 'random AI' : 'possible'}</span>`;
+  const head = s.kind === 'foe' ? `${esc(fo.name)}'s moves on ${esc(me.name)}` : s.kind === 'switch' ? (inf.free ? `Their moves on ${esc(me.name)} (free switch, no hit)` : `Their moves on ${esc(me.name)}${inf.vs ? ` <span class="mut">(AI chose vs ${esc(label(inf.vs.m))})</span>` : ''}`)
+    : inf.manual ? 'Their moves <span class="mut">(their move is its own step)</span>' : inf.noReply ? 'Their moves <span class="mut">(you KO first)</span>' : 'Their moves';
+  const isMv = z => z.name === s.mv || L.fixMove(z.name) === L.fixMove(s.mv);
+  h += `<div class="sdh">${head}</div>` + r.theirs.map(z => row(z, s.kind === 'foe' ? (isMv(z) ? ' <span class="why">used</span>' : '') : inf.free || inf.manual ? '' : ' ' + why(pk.get(z.name)))).join('');
+  h += `<div class="sdn">Damage is vs HP at the start of this step (middle of the range). HP after: worst case (their max roll, your min roll) to best case.</div>`;
+  h += ctx === 'calc' ? `<button class="btn sm" data-pgo="${i}">Load in calc</button>` : `<button class="btn sm" data-sgo="${s.foe}" data-mk="${esc(inf.x.k)}">Open in calc</button>`;
+  return `<div class="sdx">${h}</div>`;
+}
+const sxOpen = (t, s, i) => (mem.stepOpen || {})[stepKey(t, s, i)] ? ' open' : '';
 function stepBody(t, s, inf) {
   const m = s.foe != null ? t.m[s.foe] : null;
   const who = inf ? label(inf.x.m) : (s.me || '?');
@@ -1883,7 +1908,7 @@ function drawCalcPlan() {
   const pall = plansOf(t.n), pact = pall.find(z => z.active);
   el.innerHTML = `<div class="cph"><b>Battle plan${pall.length > 1 && pact ? ` · ${esc(planName(t.n, pact))}` : ''}</b><span class="mut">${steps.length ? `${steps.length} step${steps.length > 1 ? 's' : ''}` : 'tap ＋ on a move'}</span><button class="btn sm" data-openplan>Edit plan</button></div>
     <div class="swr"><span class="mut">⇄ Add a switch${lastMon ? ` from ${esc(label(lastMon.m))}` : ''} to</span><div class="swl">${others.map(y => `<button data-addsw="${esc(y.k)}" class="${y.k === x.k ? 'cur' : ''}">${spr(y.m.species, 26)}${esc(label(y.m))}</button>`).join('')}</div></div>
-    ${steps.length ? `<div class="psl">${steps.map((s, i) => `<div class="pst"><span class="pnum">${i + 1}</span><button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc">${s.kind ? stepBody(t, s, sim[i]) : `<div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}`}</button><button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
+    ${steps.length ? `<div class="psl">${steps.map((s, i) => `<div class="pst"><span class="pnum">${i + 1}</span>${s.kind ? `<div class="pgo sxw${sxOpen(t, s, i)}" data-sx="${esc(stepKey(t, s, i))}" role="button" tabindex="0">${stepBody(t, s, sim[i])}${stepDetail(t, s, sim[i], i, 'calc')}</div>` : `<button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc"><div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}</button>`}<button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
 }
 // sprite picker popup (used instead of dropdowns)
 function myPickItems(cur) { return alive().map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${lvOf(y)}`, on: y.k === cur, pty: y.party})); }
@@ -1909,7 +1934,9 @@ function openItemPick(k) {
   mem.pickCb = v => {
     const it = v === '—' ? '' : v;
     if (it === (x.m.itemFrom != null ? x.m.itemFrom : x.m.item || '')) delete st.itemOver[k]; else st.itemOver[k] = it;
-    touchState(); if (mem.calc) drawCalc(); else if ($('#sheet').classList.contains('on') && mem.monOpen) openMon(mem.monOpen); else rerender();
+    touchState();
+    if (mem.monOpen && (mem.monPeek || $('#sheet').classList.contains('on'))) openMon(mem.monOpen);
+    if (mem.calc) drawCalc(); else if (!mem.monOpen) rerender();
     toast(it ? `${label(x.m)} now holds ${it} everywhere in the app` : `${label(x.m)} holds nothing now`, 2200);
   };
   el.innerHTML = `<div class="mpb" data-mpx></div><div class="mpp" role="dialog" aria-label="Held item"><div class="mph"><b>${esc(label(x.m))}'s item</b><button class="xbtn" data-mpx aria-label="Close">×</button></div>
@@ -1952,7 +1979,7 @@ function openPlan() {
       <label class="f">Lead</label>${pkBtn('lead', -1, leadMon(), null)}
       <label class="f">Team for this fight</label><div class="chips">${alive().map(x => `<button class="${team.has(label(x.m)) ? 'on' : ''}" data-team="${esc(label(x.m))}">${spr(x.m.species, 36)}${esc(label(x.m))}</button>`).join('')}</div>
       <label class="f">Order & switches</label>
-      ${(sim = simPlan(t, p.steps), '')}${p.steps.map((s, i) => s.kind ? `<div class="stp2 k" data-i="${i}"><div class="r1"><b>${i + 1}</b><div class="grow skb">${stepBody(t, s, sim[i])}</div><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div>
+      ${(sim = simPlan(t, p.steps), '')}${p.steps.map((s, i) => s.kind ? `<div class="stp2 k" data-i="${i}"><div class="r1"><b>${i + 1}</b><div class="grow skb sxw${sxOpen(t, s, i)}" data-sx="${esc(stepKey(t, s, i))}">${stepBody(t, s, sim[i])}${stepDetail(t, s, sim[i], i, 'edit')}</div><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div>
         <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="Note (optional)"><button class="btn sm" data-calc>Calc</button></div></div>` : `<div class="stp2" data-i="${i}"><div class="r1"><b>${i + 1}</b>
         ${pkBtn('foe', i, null, s.foe)}${pkBtn('me', i, stepMon(s), null, s.me)}</div>
         <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="e.g. Brick Break x2, switch to Horsea on Sludge Bomb"><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>`).join('')}
@@ -2016,28 +2043,33 @@ function renderTeam() {
       <button class="btn gold" data-act="load">Load .sav</button></div>`;
     return;
   }
-  let h = `<div class="phd"><h2>Party</h2><button class="btn sm" data-act="lvbox">Level up…</button></div><div class="party">${myMons().filter(x => x.party).map(x => partyCard(x)).join('')}</div>`;
-  h += `<div class="card" style="margin-top:14px"><div class="row"><div class="grow"><b style="font-size:17px">${st.save ? 'Your save' : 'Last save from chat'}</b>
-    <div class="meta2"><span>Trainer ${esc(s.trainer)}</span><span>Save #${s.save_index}</span>${nb != null ? `<span>${nb} badge${nb === 1 ? '' : 's'}</span>` : ''}</div>
-    ${s.badges ? `<div class="badges">${s.badges.map(b => `<i class="${b ? 'on' : ''}"></i>`).join('')}</div>` : ''}</div>
-    <button class="btn gold" data-act="load">Load .sav</button></div>
-    <p class="mut" style="font-size:13px;margin:10px 0 0">In Delta: save in-game, long-press the game → Manage Save File → Export Save File, then load it here. Your boxes, levels and moves are kept until you load a newer save.</p>
-    ${st.save ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="jump">Jump to my progress</button></div>` : ''}</div>`;
+  let h = `<div class="phd"><h2>Party</h2><button class="btn sm" data-act="lvbox">Level up…</button></div><div class="boxg">${myMons().filter(x => x.party).map(x => monTileT(x, false)).join('')}</div>`;
   for (const b of s.boxes) {
     const dead = b.box === st.deadBox;
     h += `<h2>${dead ? 'Graveyard' : esc(b.name || 'Box ' + b.box)} <span class="mut" style="font-size:14px;font-family:inherit">${dead ? `Box ${b.box}` : ''}</span></h2><div class="boxg">`;
-    for (const m0 of b.mons) { const x = myMons().find(y => y.id === `b${b.box}-${m0.slot}`) || {k: monKey(m0), m: m0}; const m = x.m; const lv = lvOf(x); h += `<button class="bm tint${dead ? ' dead' : ''}${x.party ? ' inp' : ''}" style="${tyTint(m.species)}" data-mon="b${b.box}-${m.slot}">${spr(m.species, 48)}<span>${esc(label(m))}</span><span class="lv">Lv${lv === m.level ? (m.level_note || '') : ''}${lv}${lv !== m.level ? '<b class="up">↑</b>' : ''}</span></button>`; }
+    for (const m0 of b.mons) { const x = myMons().find(y => y.id === `b${b.box}-${m0.slot}`) || {k: monKey(m0), m: m0, id: `b${b.box}-${m0.slot}`}; h += monTileT(x, dead); }
     h += `</div>`;
   }
   h += `<h2>Settings</h2><div class="card"><label class="f" style="margin-top:0">Your starter (hides the other rival teams)</label>
     <div class="seg" data-starter>${['auto', 'Treecko', 'Torchic', 'Mudkip'].map(x => `<button class="${st.starter === x ? 'on' : ''}" data-v="${x}">${x === 'auto' ? 'Auto' + (st.starter === 'auto' && starterPick() ? ` (${starterPick()})` : '') : x}</button>`).join('')}</div>
     <label class="f">Graveyard box</label><div class="seg" data-dead>${[12, 13, 14].map(x => `<button class="${st.deadBox === x ? 'on' : ''}" data-v="${x}">Box ${x}</button>`).join('')}</div>
     <label class="f">Saving</label><p class="mut" style="font-size:13.5px;margin:0">Everything you change is kept: your trainer, KOs, HP and boosts per fight, levels, your save and plans. ${Sync.refs ? 'It is stored on this device and backed up to your Claude account.' : 'It is stored on this device.'}</p></div>`;
+  h += `<h2>Save</h2><div class="card"><div class="row"><div class="grow"><b style="font-size:17px">${st.save ? 'Your save' : 'Last save from chat'}</b>
+    <div class="meta2"><span>Trainer ${esc(s.trainer)}</span><span>Save #${s.save_index}</span>${nb != null ? `<span>${nb} badge${nb === 1 ? '' : 's'}</span>` : ''}</div>
+    ${s.badges ? `<div class="badges">${s.badges.map(b => `<i class="${b ? 'on' : ''}"></i>`).join('')}</div>` : ''}</div>
+    <button class="btn gold" data-act="load">Load .sav</button></div>
+    <p class="mut" style="font-size:13px;margin:10px 0 0">In Delta: save in-game, long-press the game → Manage Save File → Export Save File, then load it here. Your boxes, levels and moves are kept until you load a newer save.</p>
+    ${st.save ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-act="jump">Jump to my progress</button></div>` : ''}</div>`;
   $('#v-team').innerHTML = h;
 }
 // faint wash of the mon's type colours (both for dual types) behind Team cards
 function tyTint(sp) { const ty = typesOf(sp); const a = TYPE_C[ty[0]] || '#888', b = ty[1] ? TYPE_C[ty[1]] || a : ''; return `--t1:${a};--t2:${b || 'var(--card)'}`; }
 function evoReady(x) { const lv = lvOf(x); return (EVO[normSp(x.m.species)] || []).find(e => e.lv && lv >= e.lv) || null; }
+// one tile size for party and boxes
+function monTileT(x, dead) {
+  const m = x.m, lv = lvOf(x), hp = x.party && lv === m.level && m.curHP != null && m.stats ? m.curHP / m.stats.hp : null;
+  return `<button class="bm tint${dead ? ' dead' : ''}${x.party && !String(x.id).startsWith('p') ? ' inp' : ''}${evoReady(x) && !dead ? ' evo' : ''}" style="${tyTint(m.species)}" data-mon="${x.id}">${spr(m.species, 48)}<span>${esc(label(m))}</span><span class="lv">Lv${lv === m.level ? (m.level_note || '') : ''}${lv}${lv !== m.level ? '<b class="up">↑</b>' : ''}</span>${hp != null ? `<span class="hpb"><i class="${hp < .2 ? 'r' : hp < .5 ? 'y' : ''}" style="width:${Math.round(hp * 100)}%"></i></span>` : ''}</button>`;
+}
 function partyCard(x) {
   const m = x.m, lv = lvOf(x); const hp = lv === m.level && m.curHP != null && m.stats ? m.curHP / m.stats.hp : 1;
   const er = evoReady(x);
@@ -2072,10 +2104,13 @@ function openMon(id) {
     ${x.dead ? '' : `<h3>IV medals</h3><div id="ivhl" class="ivhl"><div class="ivprog"><span class="spin"></span></div></div>`}
     ${evoCompare(normSp(m.species)) || (ls.length ? `<h3>Next level-up moves</h3><div class="card ls">${ls.map(([l, mv]) => `<div class="r ${cap && cap.cap && l <= cap.cap ? 'up' : ''}"><span class="lvv">${l}</span>${mchip(mv)}</div>`).join('')}</div>` : '')}
     ${x.dead ? '' : `<div class="row" style="margin-top:14px"><button class="btn pri grow" data-useme="${esc(x.k)}">Use in battle</button><button class="btn" data-dex="${esc(m.species)}">Dex</button></div>`}`;
-  const top = $('#sheet').classList.contains('on') ? $('#sheetPn').scrollTop : 0;
-  openSheet(esc(label(m)), body);
-  if (top) $('#sheetPn').scrollTop = top;
-  mem.afterClose = () => { mem.monOpen = null; if (st.tab === 'team') renderTeam(); };
+  if (mem.monPeek) openPeek(esc(label(m)), body);
+  else {
+    const top = $('#sheet').classList.contains('on') ? $('#sheetPn').scrollTop : 0;
+    openSheet(esc(label(m)), body);
+    if (top) $('#sheetPn').scrollTop = top;
+    mem.afterClose = () => { mem.monOpen = null; if (st.tab === 'team') renderTeam(); };
+  }
   if (!x.dead) {
     const sig = [id, lvOf(x), x.m.species, x.m.item, st.ti].join('|');
     if (mem.ivhl && mem.ivhl.sig === sig) { $('#ivhl').innerHTML = mem.ivhl.html; paintIVs(mem.ivhl.medals); }
@@ -2226,7 +2261,7 @@ function runHighlights(id, sig) {
   };
   setTimeout(step, 30);
 }
-function paintIVs(medals) { for (const el of $$('#sheetPn [data-ivk]')) { el.classList.remove('gold', 'silver', 'bronze'); if (medals && medals[el.dataset.ivk]) el.classList.add(medals[el.dataset.ivk]); } }
+function paintIVs(medals) { for (const el of $$('#sheetPn [data-ivk], #peekPn [data-ivk]')) { el.classList.remove('gold', 'silver', 'bronze'); if (medals && medals[el.dataset.ivk]) el.classList.add(medals[el.dataset.ivk]); } }
 function ivHtml(x, bosses, feats, fi) {
   const ivc = f => f.ivs.map(kk => `<span class="ivc ${['gold', 'silver', 'bronze'].includes(f.kind) ? f.kind : ''}">${STATN[STATK.indexOf(kk)]} ${x.m.ivs[kk]}${kk === 'spe' && f.need != null ? ` <i>(${f.need}+)</i>` : ''}</span>`).join('');
   const card = f => `<div class="ivf m-${f.kind}">${spr(f.q.s, 40)}<div class="grow"><div class="ivt"><span class="md">${MTAG[f.kind]}</span>${esc(f.q.s)} <span class="mut">${f.q.l}</span>${f.ace ? '<span class="ace">ACE</span>' : ''}</div>
@@ -2326,6 +2361,23 @@ function openLevelBox() {
       draw();
     });
   });
+}
+
+// hold a mon on the Battle page or in the calc: its profile pops up over where you are
+function peekMon(k) { const x = myMons().find(y => y.k === k); if (!x) return; mem.monPeek = true; openMon(x.id); }
+function openPeek(title, body) {
+  let el = $('#peek');
+  if (!el) { el = document.createElement('div'); el.id = 'peek'; el.className = 'sheet peek'; el.setAttribute('role', 'dialog'); el.innerHTML = '<div class="bd" data-peekx></div><div class="pn" id="peekPn"></div>'; document.body.appendChild(el); }
+  const pn = $('#peekPn'), keep = el.classList.contains('on') ? pn.scrollTop : 0;
+  pn.innerHTML = `<div class="grab"><h2>${title}</h2><button class="xbtn" data-peekx aria-label="Close">×</button></div><div>${body}</div>`;
+  el.classList.add('on'); document.body.style.overflow = 'hidden'; pn.scrollTop = keep; mem.peekAt = Date.now();
+}
+function closePeek() {
+  const el = $('#peek'); if (!el || !el.classList.contains('on')) return false;
+  el.classList.remove('on'); mem.monPeek = false; mem.monOpen = null;
+  if (!$('#sheet').classList.contains('on')) document.body.style.overflow = '';
+  if (mem.calc) drawCalc(); else rerender();
+  return true;
 }
 // ================= guides tab: where you are, tips for this trainer, what to grab before the next one, this split's guide, full library
 async function unlockGuides(k, quiet) {
@@ -2751,14 +2803,25 @@ function bind() {
       if (id === 'gkey') { doUnlock(); return; }
       if (id === 'gtok') { doConnect(); return; }
     }
-    if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('learn')) { if (mem.learn) mem.learn.q = []; showLearn(); }
+    if (e.key === 'Escape' && $('#peek') && $('#peek').classList.contains('on') && !($('#mpick') && $('#mpick').classList.contains('on'))) closePeek();
+    else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('learn')) { if (mem.learn) mem.learn.q = []; showLearn(); }
     else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('on')) closeMonPick();
     else if (e.key === 'Escape' && $('#sheet').classList.contains('on')) closeSheet();
     else if (st.tab === 'battle' && !$('#sheet').classList.contains('on') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); }
   });
   document.addEventListener('click', e => {
     const tg = e.target;
+    // the tap that ends a long press isn't a real tap
+    if (mem.lpFired) { mem.lpFired = false; if (Date.now() - (mem.lpUp || 0) < 450) return; }
+    if (tg.closest('[data-peekx]')) { if (Date.now() - (mem.peekAt || 0) > 350) closePeek(); return; }
     if (learnClick(e)) return;
+    // a battle-plan step: tap to open or close its full detail (taps inside the detail don't close it)
+    const sx = tg.closest('[data-sx]');
+    if (sx && !tg.closest('.sdx') && !tg.closest('button:not([data-sx]), input, select')) {
+      sx.classList.toggle('open'); mem.stepOpen = mem.stepOpen || {}; if (sx.classList.contains('open')) mem.stepOpen[sx.dataset.sx] = 1; else delete mem.stepOpen[sx.dataset.sx];
+      return;
+    }
+    const sgo = tg.closest('[data-sgo]'); if (sgo) { closePeek(); openCalc(+sgo.dataset.sgo, sgo.dataset.mk); return; }
     if (monPickClick(e)) return;
     if (tg.closest('[data-close]')) { closeSheet(); return; }
     const fv = tg.closest('[data-fv]'); if (fv) { st.foeView = fv.dataset.fv; touchState(); renderBattle(); return; }
@@ -2798,13 +2861,19 @@ function bind() {
     const ru = tg.closest('[data-run]'); if (ru) { openRunDetail(ru.dataset.run); return; }
     const a = tg.closest('[data-act]');
     if (a) { onAct(a.dataset.act, a); return; }
-    const me = tg.closest('[data-me]'); if (me) { if (mem.lpFired) { mem.lpFired = false; return; } st.active = me.dataset.me; touchState(); renderBattle(); return; }
+    const me = tg.closest('[data-me]'); if (me) { st.active = me.dataset.me; touchState(); renderBattle(); return; }
     const pm = tg.closest('[data-pickme]'); if (pm) { st.active = pm.dataset.pickme; touchState(); closeSheet(); renderBattle(); return; }
-    const um = tg.closest('[data-useme]'); if (um) { st.active = um.dataset.useme; touchState(); mem.afterClose = null; closeSheet(); setTab('battle', true); return; }
+    const um = tg.closest('[data-useme]');
+    if (um) {
+      st.active = um.dataset.useme; touchState();
+      if (mem.monPeek && mem.calc) { mem.calc.k = um.dataset.useme; closePeek(); return; }
+      if (mem.monPeek) { closePeek(); renderBattle(); return; }
+      mem.afterClose = null; closeSheet(); setTab('battle', true); return;
+    }
     const ti = tg.closest('[data-ti]'); if (ti) { gotoTrainer(+ti.dataset.ti); return; }
     const mon = tg.closest('[data-mon]'); if (mon) { openMon(mon.dataset.mon); return; }
     const mv = tg.closest('[data-move]'); if (mv) { openMove(mv.dataset.move); return; }
-    const dx = tg.closest('[data-dex]'); if (dx) { const n = dx.dataset.dex; if (D.dex[n]) openDex(n); return; }
+    const dx = tg.closest('[data-dex]'); if (dx) { const n = dx.dataset.dex; if (D.dex[n]) { closePeek(); openDex(n); } return; }
     const sg = tg.closest('.seg button');
     if (sg && sg.parentElement.hasAttribute('data-starter')) { st.starter = sg.dataset.v; touchState(); renderTeam(); return; }
     if (sg && sg.parentElement.hasAttribute('data-dead')) { st.deadBox = +sg.dataset.v; touchState(); renderTeam(); return; }
@@ -2812,18 +2881,30 @@ function bind() {
     if (sg && sg.parentElement.id === 'endRes') { $$('button', sg.parentElement).forEach(x => x.classList.toggle('on', x === sg)); return; }
     const foe = tg.closest('.foe'); if (foe && !tg.closest('button')) { openCalc(+foe.dataset.j); return; }
   });
-  // hold a party mon (Party view) to swap it with one from the box
+  // hold a mon: Party view swaps it; anywhere else (Box view strip, calc picker, calc switch chips) shows its profile on top
   let lpT = null;
+  const LP_SEL = '#mstrip .mm[data-me], #mpick:not(.learn) .mpi[data-mpi], [data-addsw], .whob[data-pick="me"]';
+  const lpAction = el => {
+    if (el.matches('#mstrip .mm')) return st.monView === 'party' ? () => openSwap(el.dataset.me) : () => peekMon(el.dataset.me);
+    if (el.matches('.mpi')) { const k = el.dataset.mpi; return myMons().some(y => y.k === k) ? () => { closeMonPick(); peekMon(k); } : null; }
+    if (el.matches('[data-addsw]')) return () => peekMon(el.dataset.addsw);
+    if (el.matches('.whob')) return () => peekMon(calcMe().k);
+    return null;
+  };
   document.addEventListener('pointerdown', e => {
-    const tile = e.target.closest('#mstrip .mm[data-me]'); if (!tile || st.monView !== 'party') return;
-    mem.lpFired = false; const sx = e.clientX, sy = e.clientY; clearTimeout(lpT);
-    tile.classList.add('lp');
-    const off = () => { tile.classList.remove('lp'); ['pointerup', 'pointercancel', 'pointermove'].forEach(t => document.removeEventListener(t, cancel)); };
-    const cancel = ev => { if (ev.type === 'pointermove' && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 10) return; clearTimeout(lpT); off(); };
-    ['pointerup', 'pointercancel', 'pointermove'].forEach(t => document.addEventListener(t, cancel));
-    lpT = setTimeout(() => { off(); mem.lpFired = true; if (navigator.vibrate) navigator.vibrate(12); openSwap(tile.dataset.me); }, 480);
+    const el = e.target.closest(LP_SEL); if (!el) return;
+    const act = lpAction(el); if (!act) return;
+    const sx = e.clientX, sy = e.clientY; let fired = false; clearTimeout(lpT);
+    el.classList.add('lp');
+    const off = () => { el.classList.remove('lp'); ['pointerup', 'pointercancel', 'pointermove'].forEach(t => document.removeEventListener(t, end)); };
+    const end = ev => {
+      if (ev.type === 'pointermove' && (fired || Math.hypot(ev.clientX - sx, ev.clientY - sy) < 10)) return;
+      clearTimeout(lpT); if (fired) { if (ev.type === 'pointerup') mem.lpUp = Date.now(); else mem.lpFired = false; } off();
+    };
+    ['pointerup', 'pointercancel', 'pointermove'].forEach(t => document.addEventListener(t, end));
+    lpT = setTimeout(() => { fired = true; mem.lpFired = true; mem.lpUp = Date.now() + 5000; el.classList.remove('lp'); if (navigator.vibrate) navigator.vibrate(12); act(); }, 480);
   });
-  document.addEventListener('contextmenu', e => { if (e.target.closest('#mstrip .mm')) e.preventDefault(); });
+  document.addEventListener('contextmenu', e => { if (e.target.closest(LP_SEL)) e.preventDefault(); });
   document.addEventListener('input', e => {
     const tg = e.target;
     if (tg.id === 'dq') { st.dexQ = tg.value; saveLocal(); drawDex(); return; }
