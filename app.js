@@ -246,7 +246,7 @@
     return best.idx >= 0 ? {idx: best.idx, phase: 2, move: best.move} : null;
   }
 
-  root.EKLogic = {gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower};
+  root.EKLogic = {NOTE, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower};
   if (typeof module !== 'undefined') module.exports = root.EKLogic;
 })(typeof window !== 'undefined' ? window : globalThis);
 // Browser port of eksav.py (+ badge read from eksav_edit.py). parseSave(ArrayBuffer, T) -> {trainer, save_index, badges, party, boxes}
@@ -441,8 +441,8 @@ let D, L, SAVP, G = null, toastT;
 const mem = {calc: null, needRender: false, afterClose: null, showTrainer: false, encOpen: null, guideQ: '', compare: false};
 
 // ================= storage: on this device first; Claude account copy (Claude app) or GitHub Gist (home-screen app) on top
-const STATE_F = ['ti', 'tab', 'active', 'starter', 'deadBox', 'placed', 'lvOver', 'itemOver', 'evoOver', 'moveOver', 'partyOver', 'planHide', 'fainted', 'battle', 'dexQ', 'dexF', 'calcOpen', 'run', 'runs', 'guideKey'];
-const DEFAULTS = {v: 3, upd: 0, ti: 0, tab: 'battle', active: null, starter: 'auto', deadBox: 14, placed: false, lvOver: {}, fainted: {}, battle: {}, dexQ: '', dexF: 'all', calcOpen: null, foeView: 'glance', monView: 'box', itemOver: {}, evoOver: {}, moveOver: {}, partyOver: [], planMin: {}, planHide: {},
+const STATE_F = ['ti', 'tab', 'active', 'starter', 'deadBox', 'placed', 'lvOver', 'itemOver', 'evoOver', 'moveOver', 'partyOver', 'favItems', 'planHide', 'fainted', 'battle', 'dexQ', 'dexF', 'calcOpen', 'run', 'runs', 'guideKey'];
+const DEFAULTS = {v: 3, upd: 0, ti: 0, tab: 'battle', active: null, starter: 'auto', deadBox: 14, placed: false, lvOver: {}, fainted: {}, battle: {}, dexQ: '', dexF: 'all', calcOpen: null, foeView: 'glance', monView: 'box', itemOver: {}, evoOver: {}, moveOver: {}, partyOver: [], favItems: ['Oran Berry', 'Lum Berry'], planMin: {}, planHide: {},
   run: null, runs: [], guideKey: '', save: null, saveUpd: 0, plans: {}, planDel: {}, synced: false};
 let localOK = true;
 function loadLocal() { try { const o = JSON.parse(localStorage.getItem(LKEY)); return o && typeof o === 'object' ? o : {}; } catch (e) { localOK = false; return {}; } }
@@ -782,7 +782,7 @@ function normSp(s) { const t = titleCase(String(s).trim()); return DEXKEY[key(t.
 const numOf = n => NUM[key(n)] || NUM[key(String(n).replace(/\(.*?\)/, ''))] || 0;
 const calcName = n => CALCN[key(n)] || n;
 const mvName = n => MOVEN[key(String(n).replace(/[*?]$/, ''))] || String(n).replace(/[*?]$/, '');
-const mvInfo = n => D.moves[mvName(n)] || null;
+const mvInfo = n => D.moves[mvName(String(n).replace(/^HP /, 'Hidden Power '))] || null;
 const typesOf = n => (D.species[calcName(n)] || {}).t || ['???'];
 const famOf = sp => FAM[key(normSp(sp))] || key(sp);
 
@@ -835,7 +835,7 @@ function myMons() {
 // Party / Box toggle: in battle you only see your party, theorycrafting gets the whole box
 function viewMons() { const a = alive(); if (st.monView !== 'party') return a; const p = a.filter(x => x.party); return p.length ? p : a; }
 const alive = () => myMons().filter(x => !x.dead && !x.m.egg);
-function activeMon() { const a = viewMons(); return a.find(x => x.k === st.active) || alive().find(x => x.k === st.active && st.monView !== 'party') || a[0] || null; }
+function activeMon() { return alive().find(x => x.k === st.active) || viewMons()[0] || null; }
 const label = m => m.nickname && key(m.nickname) !== key(m.species) ? `${m.nickname}` : m.species;
 const lvOf = x => st.lvOver[x.k] || x.m.level;
 function statsOf(x) {
@@ -850,8 +850,12 @@ function bat(t, create) {
   return b || {me: {}, foe: {}, f: {}};
 }
 function sideState(t, side, id) { const b = bat(t, true); return b[side][id] || (b[side][id] = {}); }
+// gym leaders: everyone is at the level cap, 1 exp short of the next level (how the save prep leaves them)
+function leaderCap(t) { const i = t ? TIDX[t.n] : null; if (i == null || !LEADERS.includes(i)) return null; const c = capFor(i); return c && c.cap ? c.cap : null; }
+function fightLv(x, t) { const lv = lvOf(x), c = leaderCap(t); return c && lv < c ? c : lv; }
+function growthOf(x) { const k = key(x.m.species); return x.m.growth || D.sav.growth[k] || ((D.sav.sp || []).find(s => s && key(s[0]) === k) || [])[1] || null; }
 function meInput(x, t, over = {}) {
-  const m = x.m, lv = lvOf(x);
+  const m = x.m, lv = over.level || fightLv(x, t);
   const o = {species: calcName(m.species), level: lv, nature: m.nature, ivs: m.ivs, ability: m.ability, item: m.item, moves: m.moves.map(mvName), status: m.status || ''};
   if (x.party && m.curHP != null && lv === m.level && !m.evoFrom) o.curHP = m.curHP;
   const s = t && bat(t).me[x.k];
@@ -1154,6 +1158,389 @@ function infoFor(kind, name) {
   if (kind === 'ab') { const v = ABIL_INFO[name]; return {title: name, kind: 'Ability', d: v ? v[0] : 'No description yet.', ek: [EK_AB_NOTE].concat(v && v[1] ? [v[1]] : [])}; }
   const v = ITEM_INFO[name]; return {title: name, kind: 'Held item', d: v ? v[0] : 'No description yet.', ek: v && v[1] ? [v[1]] : []};
 }
+// ================= move descriptions (vanilla Gen 3: accuracy, PP, effect, priority). EK changes from moves.txt are layered on top in moveInfo().
+// acc 0 = no accuracy check / never misses
+const MOVE_D = {
+  'Absorb': [100, 20, 'Heals the user by half the damage dealt.'],
+  'Acid': [100, 30, '10% chance to lower the target\'s Defense by 1.'],
+  'Acid Armor': [0, 40, 'Raises the user\'s Defense by 2.'],
+  'Aerial Ace': [0, 20, 'Never misses.'],
+  'Aeroblast': [95, 5, 'High critical-hit ratio.'],
+  'Agility': [0, 30, 'Raises the user\'s Speed by 2.'],
+  'Amnesia': [0, 20, 'Raises the user\'s Sp. Def by 2.'],
+  'Ancient Power': [100, 5, '10% chance to raise all the user\'s stats by 1.'],
+  'Aromatherapy': [0, 5, 'Cures the status of every mon in the user\'s party.'],
+  'Assist': [0, 20, 'Uses a random move from another mon in the user\'s party.'],
+  'Attract': [100, 15, 'Infatuates a target of the opposite gender: 50% chance each turn that it can\'t move.'],
+  'Aurora Beam': [100, 20, '10% chance to lower the target\'s Attack by 1.'],
+  'Barrier': [0, 30, 'Raises the user\'s Defense by 2.'],
+  'Baton Pass': [0, 40, 'Switches out and passes stat changes, Substitute and some other effects to the mon coming in.'],
+  'Beat Up': [100, 10, 'One hit for each healthy, unstatused mon in the user\'s party.'],
+  'Belly Drum': [0, 10, 'Cuts the user\'s HP by half to max out its Attack.'],
+  'Bide': [0, 10, 'Takes hits for 2 turns, then hits back for double the damage taken.'],
+  'Bind': [75, 20, 'Traps the target and hurts it for 1/16 of its HP each turn for 2–5 turns.'],
+  'Bite': [100, 25, '30% chance to flinch.'],
+  'Blast Burn': [90, 5, 'The user has to recharge next turn.'],
+  'Blaze Kick': [90, 10, 'High critical-hit ratio. 10% chance to burn.'],
+  'Blizzard': [70, 5, '10% chance to freeze. Hits both foes in doubles.'],
+  'Block': [0, 5, 'The target can\'t switch out.'],
+  'Body Slam': [100, 15, '30% chance to paralyze.'],
+  'Bone Club': [85, 20, '10% chance to flinch.'],
+  'Bone Rush': [80, 10, 'Hits 2–5 times.'],
+  'Bonemerang': [90, 10, 'Hits twice.'],
+  'Bounce': [85, 5, 'Springs up on turn 1 (most moves miss it), hits on turn 2. 30% chance to paralyze.'],
+  'Brick Break': [100, 15, 'Breaks the target\'s Reflect and Light Screen before it hits.'],
+  'Bubble': [100, 30, '10% chance to lower the target\'s Speed by 1.'],
+  'Bubble Beam': [100, 20, '10% chance to lower the target\'s Speed by 1.'],
+  'Bulk Up': [0, 20, 'Raises the user\'s Attack and Defense by 1.'],
+  'Bullet Seed': [100, 30, 'Hits 2–5 times.'],
+  'Calm Mind': [0, 20, 'Raises the user\'s Sp. Atk and Sp. Def by 1.'],
+  'Camouflage': [0, 20, 'Changes the user\'s type to match the terrain.'],
+  'Charge': [0, 20, 'Doubles the power of the user\'s next Electric move.'],
+  'Charm': [100, 20, 'Lowers the target\'s Attack by 2.'],
+  'Clamp': [75, 10, 'Traps the target and hurts it for 1/16 of its HP each turn for 2–5 turns.'],
+  'Confuse Ray': [100, 10, 'Confuses the target.'],
+  'Confusion': [100, 25, '10% chance to confuse.'],
+  'Conversion': [0, 30, 'Changes the user\'s type to the type of one of its moves.'],
+  'Conversion 2': [0, 30, 'Changes the user\'s type to one that resists the last move that hit it.'],
+  'Cosmic Power': [0, 20, 'Raises the user\'s Defense and Sp. Def by 1.'],
+  'Counter': [100, 20, 'Hits back for double the physical damage the user took this turn.', -5],
+  'Crabhammer': [85, 10, 'High critical-hit ratio.'],
+  'Cross Chop': [80, 5, 'High critical-hit ratio.'],
+  'Crunch': [100, 15, '20% chance to lower the target\'s Sp. Def by 1.'],
+  'Crush Claw': [95, 10, '50% chance to lower the target\'s Defense by 1.'],
+  'Curse': [0, 10, 'Non-Ghosts: Speed −1, Attack and Defense +1. Ghosts: lose half HP to curse the target for 1/4 of its HP each turn.'],
+  'Cut': [95, 30, 'No added effect.'],
+  'Defense Curl': [0, 40, 'Raises the user\'s Defense by 1 and doubles Rollout and Ice Ball.'],
+  'Destiny Bond': [0, 5, 'If the user faints before it moves again, the mon that KO\'d it faints too.'],
+  'Detect': [0, 5, 'Protects the user from moves this turn. Likely to fail if used twice in a row.', 3],
+  'Dig': [100, 10, 'Digs in on turn 1 (only Earthquake and Magnitude can hit it), hits on turn 2.'],
+  'Disable': [55, 20, 'Disables the target\'s last move for 2–5 turns.'],
+  'Dive': [100, 10, 'Dives on turn 1 (only Surf and Whirlpool can hit it), hits on turn 2.'],
+  'Dizzy Punch': [100, 10, '20% chance to confuse.'],
+  'Doom Desire': [85, 5, 'Hits two turns later.'],
+  'Double Kick': [100, 30, 'Hits twice.'],
+  'Double Slap': [85, 10, 'Hits 2–5 times.'],
+  'Double Team': [0, 15, 'Raises the user\'s evasion by 1.'],
+  'Double-Edge': [100, 15, 'The user takes 1/3 of the damage dealt as recoil.'],
+  'Dragon Breath': [100, 20, '30% chance to paralyze.'],
+  'Dragon Claw': [100, 15, 'No added effect.'],
+  'Dragon Dance': [0, 20, 'Raises the user\'s Attack and Speed by 1.'],
+  'Dragon Rage': [100, 10, 'Always does 40 HP of damage.'],
+  'Dream Eater': [100, 15, 'Only works on a sleeping target. Heals the user by half the damage dealt.'],
+  'Drill Peck': [100, 20, 'No added effect.'],
+  'Dynamic Punch': [50, 5, 'Confuses the target if it hits.'],
+  'Earthquake': [100, 10, 'Hits both foes and your partner in doubles. Double damage to a mon using Dig.'],
+  'Egg Bomb': [75, 10, 'No added effect.'],
+  'Ember': [100, 25, '10% chance to burn.'],
+  'Encore': [100, 5, 'The target has to repeat its last move for 2–6 turns.'],
+  'Endeavor': [100, 5, 'Cuts the target\'s HP down to the user\'s current HP.'],
+  'Endure': [0, 10, 'The user survives any hit this turn with at least 1 HP. Likely to fail if used twice in a row.', 3],
+  'Explosion': [100, 5, 'The user faints. Halves the target\'s Defense for the hit.'],
+  'Extrasensory': [100, 30, '10% chance to flinch.'],
+  'Extreme Speed': [100, 5, 'Goes first.', 1],
+  'Facade': [100, 20, 'Double power when the user is burned, poisoned or paralyzed.'],
+  'Fake Out': [100, 10, 'Only works on the user\'s first turn out. Always flinches.', 1],
+  'Fake Tears': [100, 20, 'Lowers the target\'s Sp. Def by 2.'],
+  'False Swipe': [100, 40, 'Always leaves the target with at least 1 HP.'],
+  'Feather Dance': [100, 15, 'Lowers the target\'s Attack by 2.'],
+  'Feint Attack': [0, 20, 'Never misses.'],
+  'Fire Blast': [85, 5, '10% chance to burn.'],
+  'Fire Punch': [100, 15, '10% chance to burn.'],
+  'Fire Spin': [70, 15, 'Traps the target and hurts it for 1/16 of its HP each turn for 2–5 turns.'],
+  'Flail': [100, 15, 'Stronger the lower the user\'s HP (20–200 power).'],
+  'Flame Wheel': [100, 25, '10% chance to burn. Thaws the user out.'],
+  'Flamethrower': [100, 15, '10% chance to burn.'],
+  'Flash': [70, 20, 'Lowers the target\'s accuracy by 1.'],
+  'Flatter': [100, 15, 'Confuses the target and raises its Sp. Atk by 1.'],
+  'Fly': [95, 15, 'Flies up on turn 1 (only Gust, Thunder, Twister and Sky Uppercut can hit it), hits on turn 2.'],
+  'Focus Energy': [0, 30, 'Raises the user\'s critical-hit ratio.'],
+  'Focus Punch': [100, 20, 'Fails if the user is hit before it moves.', -3],
+  'Follow Me': [0, 20, 'Doubles: draws the foes\' single-target moves to the user.', 3],
+  'Foresight': [100, 40, 'Normal and Fighting moves can hit the target if it\'s a Ghost, and its evasion boosts are ignored.'],
+  'Frenzy Plant': [90, 5, 'The user has to recharge next turn.'],
+  'Frustration': [100, 20, 'Stronger the lower the user\'s friendship.'],
+  'Fury Attack': [85, 20, 'Hits 2–5 times.'],
+  'Fury Cutter': [95, 20, 'Doubles in power each time it hits in a row.'],
+  'Fury Swipes': [80, 15, 'Hits 2–5 times.'],
+  'Future Sight': [90, 15, 'Hits two turns later.'],
+  'Giga Drain': [100, 5, 'Heals the user by half the damage dealt.'],
+  'Glare': [75, 30, 'Paralyzes the target.'],
+  'Grass Whistle': [55, 15, 'Puts the target to sleep.'],
+  'Growl': [100, 40, 'Lowers the target\'s Attack by 1.'],
+  'Growth': [0, 40, 'Raises the user\'s Sp. Atk by 1.'],
+  'Grudge': [0, 5, 'If the user faints, the move that KO\'d it loses all its PP.'],
+  'Guillotine': [30, 5, 'One-hit KO. Fails on a higher-level target.'],
+  'Gust': [100, 35, 'Double damage to a mon using Fly or Bounce.'],
+  'Hail': [0, 10, 'Hail for 5 turns: non-Ice mons take 1/16 of their HP each turn.'],
+  'Harden': [0, 30, 'Raises the user\'s Defense by 1.'],
+  'Haze': [0, 30, 'Resets every mon\'s stat changes.'],
+  'Headbutt': [100, 15, '30% chance to flinch.'],
+  'Heal Bell': [0, 5, 'Cures the status of every mon in the user\'s party.'],
+  'Heat Wave': [90, 10, '10% chance to burn. Hits both foes in doubles.'],
+  'Helping Hand': [0, 20, 'Doubles: the partner\'s move this turn does 50% more.', 5],
+  'Hidden Power': [100, 15, 'Type and power (30–70) come from the user\'s IVs.'],
+  'High Jump Kick': [90, 20, 'If it misses, the user takes half the damage it would have done.'],
+  'Horn Attack': [100, 25, 'No added effect.'],
+  'Howl': [0, 40, 'Raises the user\'s Attack by 1.'],
+  'Hydro Cannon': [90, 5, 'The user has to recharge next turn.'],
+  'Hydro Pump': [80, 5, 'No added effect.'],
+  'Hyper Beam': [90, 5, 'The user has to recharge next turn.'],
+  'Hyper Fang': [90, 15, '10% chance to flinch.'],
+  'Hyper Voice': [100, 10, 'Hits both foes in doubles.'],
+  'Hypnosis': [60, 20, 'Puts the target to sleep.'],
+  'Ice Ball': [90, 20, 'Hits 5 turns in a row, doubling each time. The user is locked in.'],
+  'Ice Beam': [100, 10, '10% chance to freeze.'],
+  'Ice Punch': [100, 15, '10% chance to freeze.'],
+  'Icy Wind': [95, 15, 'Lowers the target\'s Speed by 1. Hits both foes in doubles.'],
+  'Imprison': [0, 10, 'Foes can\'t use any move the user also knows.'],
+  'Ingrain': [0, 20, 'Heals 1/16 of the user\'s HP each turn, but it can\'t switch out.'],
+  'Iron Defense': [0, 15, 'Raises the user\'s Defense by 2.'],
+  'Iron Tail': [75, 15, '30% chance to lower the target\'s Defense by 1.'],
+  'Jump Kick': [95, 25, 'If it misses, the user takes half the damage it would have done.'],
+  'Karate Chop': [100, 25, 'High critical-hit ratio.'],
+  'Kinesis': [80, 15, 'Lowers the target\'s accuracy by 1.'],
+  'Knock Off': [100, 20, 'The target\'s held item can\'t be used for the rest of the battle.'],
+  'Leaf Blade': [100, 15, 'High critical-hit ratio.'],
+  'Leech Life': [100, 15, 'Heals the user by half the damage dealt.'],
+  'Leech Seed': [90, 10, 'Drains 1/8 of the target\'s HP each turn to the user. Grass types are immune.'],
+  'Leer': [100, 30, 'Lowers the target\'s Defense by 1.'],
+  'Lick': [100, 30, '30% chance to paralyze.'],
+  'Light Screen': [0, 30, 'Halves special damage to the user\'s side for 5 turns.'],
+  'Lock-On': [100, 5, 'The user\'s next move is sure to hit.'],
+  'Lovely Kiss': [75, 10, 'Puts the target to sleep.'],
+  'Low Kick': [100, 20, 'Stronger the heavier the target (20–120 power).'],
+  'Luster Purge': [100, 5, '50% chance to lower the target\'s Sp. Def by 1.'],
+  'Mach Punch': [100, 30, 'Goes first.', 1],
+  'Magic Coat': [0, 15, 'Bounces status moves aimed at the user back this turn.', 4],
+  'Magical Leaf': [0, 20, 'Never misses.'],
+  'Magnitude': [100, 30, 'Random power from 10 to 150. Hits both foes and your partner in doubles. Double damage to a mon using Dig.'],
+  'Mean Look': [0, 5, 'The target can\'t switch out.'],
+  'Meditate': [0, 40, 'Raises the user\'s Attack by 1.'],
+  'Mega Drain': [100, 10, 'Heals the user by half the damage dealt.'],
+  'Mega Kick': [75, 5, 'No added effect.'],
+  'Mega Punch': [85, 20, 'No added effect.'],
+  'Megahorn': [85, 10, 'No added effect.'],
+  'Memento': [100, 10, 'The user faints and lowers the target\'s Attack and Sp. Atk by 2.'],
+  'Metal Claw': [95, 35, '10% chance to raise the user\'s Attack by 1.'],
+  'Meteor Mash': [85, 10, '20% chance to raise the user\'s Attack by 1.'],
+  'Metronome': [0, 10, 'Uses a random move.'],
+  'Milk Drink': [0, 10, 'Heals half the user\'s max HP.'],
+  'Mimic': [100, 10, 'Copies the target\'s last move for the rest of the battle.'],
+  'Mind Reader': [100, 5, 'The user\'s next move is sure to hit.'],
+  'Minimize': [0, 20, 'Raises the user\'s evasion by 1.'],
+  'Mirror Coat': [100, 20, 'Hits back for double the special damage the user took this turn.', -5],
+  'Mirror Move': [0, 20, 'Uses the target\'s last move.'],
+  'Mist': [0, 30, 'Stops the foes lowering your side\'s stats for 5 turns.'],
+  'Mist Ball': [100, 5, '50% chance to lower the target\'s Sp. Atk by 1.'],
+  'Moonlight': [0, 5, 'Heals half the user\'s max HP: 2/3 in sun, 1/4 in other weather.'],
+  'Morning Sun': [0, 5, 'Heals half the user\'s max HP: 2/3 in sun, 1/4 in other weather.'],
+  'Mud Shot': [95, 15, 'Lowers the target\'s Speed by 1.'],
+  'Mud Sport': [0, 15, 'Electric moves do half damage while the user is in.'],
+  'Mud-Slap': [100, 10, 'Lowers the target\'s accuracy by 1.'],
+  'Muddy Water': [85, 10, '30% chance to lower the target\'s accuracy by 1. Hits both foes in doubles.'],
+  'Nature Power': [0, 20, 'Uses a move that depends on the terrain (Swift indoors).'],
+  'Needle Arm': [100, 15, '30% chance to flinch.'],
+  'Night Shade': [100, 15, 'Does damage equal to the user\'s level.'],
+  'Nightmare': [100, 15, 'A sleeping target loses 1/4 of its HP each turn.'],
+  'Octazooka': [85, 10, '50% chance to lower the target\'s accuracy by 1.'],
+  'Odor Sleuth': [100, 40, 'Normal and Fighting moves can hit the target if it\'s a Ghost, and its evasion boosts are ignored.'],
+  'Overheat': [90, 5, 'Lowers the user\'s Sp. Atk by 2.'],
+  'Pain Split': [0, 20, 'The user and target share their combined HP evenly.'],
+  'Pay Day': [100, 20, 'Scatters coins to pick up after the battle.'],
+  'Peck': [100, 35, 'No added effect.'],
+  'Perish Song': [0, 5, 'Every mon on the field faints in 3 turns unless it switches out.'],
+  'Petal Dance': [100, 20, 'The user is locked in for 2–3 turns, then gets confused.'],
+  'Pin Missile': [85, 20, 'Hits 2–5 times.'],
+  'Poison Fang': [100, 15, '30% chance to badly poison.'],
+  'Poison Powder': [75, 35, 'Poisons the target.'],
+  'Poison Sting': [100, 35, '30% chance to poison.'],
+  'Poison Tail': [100, 25, 'High critical-hit ratio. 10% chance to poison.'],
+  'Pound': [100, 35, 'No added effect.'],
+  'Powder Snow': [100, 25, '10% chance to freeze. Hits both foes in doubles.'],
+  'Present': [90, 15, 'Random power of 40, 80 or 120, or it heals the target by 1/4 of its HP.'],
+  'Protect': [0, 10, 'Protects the user from moves this turn. Likely to fail if used twice in a row.', 3],
+  'Psych Up': [0, 10, 'Copies the target\'s stat changes.'],
+  'Psybeam': [100, 20, '10% chance to confuse.'],
+  'Psychic': [100, 10, '10% chance to lower the target\'s Sp. Def by 1.'],
+  'Psycho Boost': [90, 5, 'Lowers the user\'s Sp. Atk by 2.'],
+  'Psywave': [80, 15, 'Random damage from 0.5x to 1.5x the user\'s level.'],
+  'Pursuit': [100, 20, 'Double power on a target that is switching out, and it hits before the switch.'],
+  'Quick Attack': [100, 30, 'Goes first.', 1],
+  'Rage': [100, 20, 'The user\'s Attack goes up each time it is hit while it keeps using Rage.'],
+  'Rain Dance': [0, 5, 'Rain for 5 turns: Water moves do 50% more, Fire moves half.'],
+  'Rapid Spin': [100, 40, 'Frees the user from Leech Seed, trapping moves and Spikes.'],
+  'Razor Leaf': [95, 25, 'High critical-hit ratio. Hits both foes in doubles.'],
+  'Razor Wind': [100, 10, 'Charges on turn 1, hits on turn 2. High critical-hit ratio.'],
+  'Recover': [0, 20, 'Heals half the user\'s max HP.'],
+  'Recycle': [0, 10, 'Gets back the item the user used up.'],
+  'Reflect': [0, 20, 'Halves physical damage to the user\'s side for 5 turns.'],
+  'Refresh': [0, 20, 'Cures the user\'s poison, burn or paralysis.'],
+  'Rest': [0, 10, 'The user sleeps for 2 turns and fully heals.'],
+  'Return': [100, 20, 'Stronger the higher the user\'s friendship (up to 102 power).'],
+  'Revenge': [100, 10, 'Double power if the user was hit first this turn.', -4],
+  'Reversal': [100, 15, 'Stronger the lower the user\'s HP (20–200 power).'],
+  'Roar': [100, 20, 'Forces the target to switch out.', -6],
+  'Rock Blast': [80, 10, 'Hits 2–5 times.'],
+  'Rock Slide': [90, 10, '30% chance to flinch. Hits both foes in doubles.'],
+  'Rock Smash': [100, 15, '50% chance to lower the target\'s Defense by 1.'],
+  'Rock Throw': [90, 15, 'No added effect.'],
+  'Rock Tomb': [80, 10, 'Lowers the target\'s Speed by 1.'],
+  'Role Play': [0, 10, 'Copies the target\'s ability.'],
+  'Rolling Kick': [85, 15, '30% chance to flinch.'],
+  'Rollout': [90, 20, 'Hits 5 turns in a row, doubling each time. The user is locked in.'],
+  'Sacred Fire': [95, 5, '50% chance to burn. Thaws the user out.'],
+  'Safeguard': [0, 25, 'Protects the user\'s side from status for 5 turns.'],
+  'Sand Attack': [100, 15, 'Lowers the target\'s accuracy by 1.'],
+  'Sand Tomb': [70, 15, 'Traps the target and hurts it for 1/16 of its HP each turn for 2–5 turns.'],
+  'Sandstorm': [0, 10, 'Sandstorm for 5 turns: non-Rock, Ground and Steel mons take 1/16 of their HP each turn.'],
+  'Scary Face': [90, 10, 'Lowers the target\'s Speed by 2.'],
+  'Scratch': [100, 35, 'No added effect.'],
+  'Screech': [85, 40, 'Lowers the target\'s Defense by 2.'],
+  'Secret Power': [100, 20, '30% chance of an effect that depends on the terrain (paralysis indoors).'],
+  'Seismic Toss': [100, 20, 'Does damage equal to the user\'s level.'],
+  'Self-Destruct': [100, 5, 'The user faints. Halves the target\'s Defense for the hit.'],
+  'Shadow Ball': [100, 15, '20% chance to lower the target\'s Sp. Def by 1.'],
+  'Shadow Punch': [0, 20, 'Never misses.'],
+  'Sheer Cold': [30, 5, 'One-hit KO. Fails on a higher-level target.'],
+  'Shock Wave': [0, 20, 'Never misses.'],
+  'Signal Beam': [100, 15, '10% chance to confuse.'],
+  'Silver Wind': [100, 5, '10% chance to raise all the user\'s stats by 1.'],
+  'Sing': [55, 15, 'Puts the target to sleep.'],
+  'Sketch': [0, 1, 'Permanently copies the target\'s last move.'],
+  'Skill Swap': [0, 10, 'The user and target swap abilities.'],
+  'Sky Attack': [90, 5, 'Charges on turn 1, hits on turn 2. High critical-hit ratio, 30% chance to flinch.'],
+  'Sky Uppercut': [90, 15, 'Can hit a mon using Fly or Bounce.'],
+  'Slack Off': [0, 10, 'Heals half the user\'s max HP.'],
+  'Slam': [75, 20, 'No added effect.'],
+  'Slash': [100, 20, 'High critical-hit ratio.'],
+  'Sleep Powder': [75, 15, 'Puts the target to sleep.'],
+  'Sleep Talk': [0, 10, 'While asleep, uses one of the user\'s other moves at random.'],
+  'Sludge': [100, 20, '30% chance to poison.'],
+  'Sludge Bomb': [100, 10, '30% chance to poison.'],
+  'Smelling Salts': [100, 10, 'Double power on a paralyzed target, then cures it.'],
+  'Smog': [70, 20, '40% chance to poison.'],
+  'Smokescreen': [100, 20, 'Lowers the target\'s accuracy by 1.'],
+  'Snatch': [0, 10, 'Steals the target\'s healing or stat-raising move this turn.', 4],
+  'Snore': [100, 15, 'Only works while the user is asleep. 30% chance to flinch.'],
+  'Soft-Boiled': [0, 10, 'Heals half the user\'s max HP.'],
+  'Solar Beam': [100, 10, 'Charges on turn 1, hits on turn 2. No charge turn in sun.'],
+  'Sonic Boom': [90, 20, 'Always does 20 HP of damage.'],
+  'Spider Web': [0, 10, 'The target can\'t switch out.'],
+  'Spikes': [0, 20, 'Hurts foes as they switch in (up to 3 layers).'],
+  'Spit Up': [100, 10, '100 power for each Stockpile used.'],
+  'Spite': [100, 10, 'Cuts 2–5 PP from the target\'s last move.'],
+  'Spore': [100, 15, 'Puts the target to sleep.'],
+  'Steel Wing': [90, 25, '10% chance to raise the user\'s Defense by 1.'],
+  'Stockpile': [0, 10, 'Stores power for Spit Up and Swallow (up to 3).'],
+  'Stomp': [100, 20, '30% chance to flinch.'],
+  'Strength': [100, 15, 'No added effect.'],
+  'String Shot': [95, 40, 'Lowers the target\'s Speed by 1.'],
+  'Struggle': [0, 1, 'Used when every move is out of PP. The user takes 1/4 of the damage dealt as recoil.'],
+  'Stun Spore': [75, 30, 'Paralyzes the target.'],
+  'Substitute': [0, 10, 'Uses 1/4 of the user\'s max HP to make a decoy that takes hits.'],
+  'Sunny Day': [0, 5, 'Sun for 5 turns: Fire moves do 50% more, Water moves half.'],
+  'Super Fang': [90, 10, 'Halves the target\'s current HP.'],
+  'Superpower': [100, 5, 'Lowers the user\'s Attack and Defense by 1.'],
+  'Supersonic': [55, 20, 'Confuses the target.'],
+  'Surf': [100, 15, 'Hits both foes in doubles. Double damage to a mon using Dive.'],
+  'Swagger': [90, 15, 'Confuses the target and raises its Attack by 2.'],
+  'Swallow': [0, 10, 'Heals more the more Stockpiles are used.'],
+  'Sweet Kiss': [75, 10, 'Confuses the target.'],
+  'Sweet Scent': [100, 20, 'Lowers the target\'s evasion by 1.'],
+  'Swift': [0, 20, 'Never misses. Hits both foes in doubles.'],
+  'Swords Dance': [0, 30, 'Raises the user\'s Attack by 2.'],
+  'Synthesis': [0, 5, 'Heals half the user\'s max HP: 2/3 in sun, 1/4 in other weather.'],
+  'Tackle': [95, 35, 'No added effect.'],
+  'Tail Glow': [0, 20, 'Raises the user\'s Sp. Atk by 2.'],
+  'Tail Whip': [100, 30, 'Lowers the target\'s Defense by 1.'],
+  'Take Down': [85, 20, 'The user takes 1/4 of the damage dealt as recoil.'],
+  'Taunt': [100, 20, 'The target can only use damaging moves for 2 turns.'],
+  'Teeter Dance': [100, 20, 'Confuses every other mon on the field.'],
+  'Teleport': [0, 20, 'Flees a wild battle.'],
+  'Thief': [100, 10, 'Steals the target\'s held item if the user has none.'],
+  'Thrash': [100, 20, 'The user is locked in for 2–3 turns, then gets confused.'],
+  'Thunder': [70, 10, '30% chance to paralyze. Never misses in rain, 50% accuracy in sun. Can hit a mon using Fly or Bounce.'],
+  'Thunder Punch': [100, 15, '10% chance to paralyze.'],
+  'Thunder Shock': [100, 30, '10% chance to paralyze.'],
+  'Thunder Wave': [100, 20, 'Paralyzes the target. Ground types are immune.'],
+  'Thunderbolt': [100, 15, '10% chance to paralyze.'],
+  'Tickle': [100, 20, 'Lowers the target\'s Attack and Defense by 1.'],
+  'Torment': [100, 15, 'The target can\'t use the same move twice in a row.'],
+  'Toxic': [85, 10, 'Badly poisons the target: the damage grows every turn.'],
+  'Transform': [0, 10, 'The user turns into a copy of the target.'],
+  'Tri Attack': [100, 10, '20% chance to burn, freeze or paralyze.'],
+  'Twineedle': [100, 20, 'Hits twice. Each hit has a 20% chance to poison.'],
+  'Twister': [100, 20, '20% chance to flinch. Double damage to a mon using Fly or Bounce.'],
+  'Uproar': [100, 10, 'Goes on for 2–5 turns. Nobody can fall asleep while it lasts.'],
+  'Vine Whip': [100, 10, 'No added effect.'],
+  'Vital Throw': [0, 10, 'Never misses.', -1],
+  'Volt Tackle': [100, 15, 'The user takes 1/3 of the damage dealt as recoil.'],
+  'Water Gun': [100, 25, 'No added effect.'],
+  'Water Pulse': [100, 20, '20% chance to confuse.'],
+  'Water Sport': [0, 15, 'Fire moves do half damage while the user is in.'],
+  'Water Spout': [100, 5, 'Weaker the lower the user\'s HP (up to 150 power).'],
+  'Waterfall': [100, 15, 'No added effect.'],
+  'Weather Ball': [100, 10, 'In weather it doubles to 100 power and takes the weather\'s type.'],
+  'Whirlpool': [70, 15, 'Traps the target and hurts it for 1/16 of its HP each turn for 2–5 turns. Double damage to a mon using Dive.'],
+  'Whirlwind': [100, 20, 'Forces the target to switch out.', -6],
+  'Will-O-Wisp': [75, 15, 'Burns the target.'],
+  'Wing Attack': [100, 35, 'No added effect.'],
+  'Wish': [0, 10, 'At the end of next turn, the mon in that slot heals half the user\'s max HP.'],
+  'Withdraw': [0, 40, 'Raises the user\'s Defense by 1.'],
+  'Wrap': [85, 20, 'Traps the target and hurts it for 1/16 of its HP each turn for 2–5 turns.'],
+  'Yawn': [0, 10, 'The target falls asleep at the end of next turn.'],
+  'Zap Cannon': [50, 5, 'Paralyzes the target if it hits.']
+};
+const PHYS_T = ['Normal', 'Fighting', 'Flying', 'Poison', 'Ground', 'Rock', 'Bug', 'Ghost', 'Steel'];
+// one move's card: vanilla numbers, then EK's changes on top (EK wins)
+function moveInfo(name) {
+  let n = String(name).replace(/[*?]$/, '');
+  if (/^HP /.test(n)) n = n.replace(/^HP /, 'Hidden Power ');
+  const raw = n;
+  if (/^Hidden Power /.test(n)) n = 'Hidden Power';
+  if (/^Weather Ball /.test(n)) n = 'Weather Ball';
+  const fixed = L.fixMove ? L.fixMove(n) : n;
+  const dm = D.moves[raw] || D.moves[n] || D.moves[fixed] || {};
+  const v = MOVE_D[n] || MOVE_D[fixed] || null;
+  const ekl = (dm.ek || []).map(String);
+  const o = {name: raw, type: dm.t || '???', bp: dm.bp || 0, acc: v ? v[0] : null, pp: v ? v[1] : null, eff: v ? v[2] : '', prio: v && v[3] ? v[3] : 0, ek: [], ch: {}, isNew: false};
+  const num = x => +((String(x).match(/-?\d+/) || [])[0]);
+  for (const line of ekl) {
+    const m = line.match(/^(Type|Base Power|Accuracy|PP|Effect|Priority)\s+(.*)$/); if (!m) continue;
+    const [, k, rest] = m, parts = rest.split(/\s*->\s*/), now = parts.length > 1 ? parts[1] : parts[0], was = parts.length > 1 ? parts[0] : null;
+    if (parts.length === 1) o.isNew = true;
+    if (k === 'Type') { o.type = now.trim(); o.ch.type = 1; }
+    else if (k === 'Base Power') { o.bp = num(now) || o.bp; o.ch.bp = 1; }
+    else if (k === 'Accuracy') { o.acc = num(now); o.ch.acc = 1; }
+    else if (k === 'PP') { o.pp = num(now); o.ch.pp = 1; }
+    else if (k === 'Priority') { o.prio = num(now); o.ch.prio = 1; }
+    else if (k === 'Effect') {
+      const nw = now.trim();
+      if (/^(None|No effect)$/i.test(nw)) { o.eff = 'No added effect.'; o.ch.eff = 1; if (was) o.ek.push(`EK removed: ${was.trim().replace(/\.?$/, '.')}`); continue; }
+      if (was && /^(None|No effect)$/i.test(was.trim())) o.ek.push('EK added this effect.');
+      else if (was) o.ek.push(`Effect was: ${was.trim().replace(/\.?$/, '.')}`);
+      o.eff = nw.charAt(0).toUpperCase() + nw.slice(1).replace(/\.?$/, '.'); o.ch.eff = 1;
+      continue;
+    }
+    if (was) o.ek.push(`${k} ${was.trim()} → ${now.trim()}`);
+  }
+  if (o.isNew) o.ek.unshift('New move in EK.');
+  o.cat = !o.bp && !['Seismic Toss', 'Night Shade', 'Dragon Rage', 'Sonic Boom', 'Psywave', 'Super Fang', 'Endeavor', 'Counter', 'Mirror Coat', 'Bide', 'Magnitude', 'Present', 'Flail', 'Reversal', 'Low Kick', 'Return', 'Frustration', 'Hidden Power', 'Spit Up', 'Beat Up'].includes(n) ? 'Status' : PHYS_T.includes(o.type) ? 'Physical' : 'Special';
+  return o;
+}
+function moveInfoHtml(name) {
+  const o = moveInfo(name);
+  const cell = (k, lbl, val) => `<div class="mic${o.ch[k] ? ' ekc' : ''}"><i>${lbl}</i><b>${val}</b></div>`;
+  const acc = o.acc == null ? '?' : o.acc === 0 ? '—' : `${o.acc}%`;
+  const bp = o.cat === 'Status' ? '—' : o.bp ? o.bp : 'varies';
+  return `<div class="mvi"><div class="mih">${tyb(o.type)}<span class="mut">${o.cat}</span>${o.ch.type ? '<span class="ekp">EK type</span>' : ''}</div>
+    <div class="mig">${cell('bp', 'Power', bp)}${cell('acc', 'Accuracy', acc)}${cell('pp', 'PP', o.pp == null ? '?' : o.pp)}${cell('prio', 'Priority', o.prio > 0 ? '+' + o.prio : o.prio)}</div>
+    <p class="mie${o.ch.eff ? ' ekc' : ''}">${esc(o.eff || 'No description yet.')}</p>
+    ${o.ek.length ? `<div class="miek">${o.ek.map(x => `<p class="ek"><span>EK</span>${esc(x)}</p>`).join('')}</div>` : '<p class="mut sm">Unchanged from vanilla Emerald.</p>'}
+  </div>`;
+}
+function showMoveInfo(name) { mem.monPeek = false; openPeek(String(name).replace(/[*?]$/, ''), moveInfoHtml(name)); }
 // ================= battle tab: a checklist of encounters and trainers in game order
 const SKULL = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a7 7 0 0 0-7 7v3l2 2v3h3v-2h4v2h3v-3l2-2v-3a7 7 0 0 0-7-7z"/><circle cx="9" cy="11" r="1.5" fill="currentColor"/><circle cx="15" cy="11" r="1.5" fill="currentColor"/></svg>';
 function koShort(t) { return String(t || '').replace('guaranteed ', '').replace(' chance to ', ' ').replace('possible ', '').replace(' after Sitrus Berry recovery', ' (Sitrus)').replace(' after Leftovers recovery', ' (Lefties)'); }
@@ -1193,7 +1580,7 @@ function openSwap(k) {
   if (!box.length) { toast('Nothing in your box to swap in'); return; }
   openMonPick(`Swap ${label(x.m)} for…`, box.map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${lvOf(y)}`})), k2 => {
     const keys = alive().filter(y => y.party).map(y => y.k).map(q => q === k ? k2 : q);
-    st.partyOver = keys; if (st.active === k) st.active = k2; touchState(); renderBattle();
+    st.partyOver = keys; if (st.active === k) st.active = k2; touchState(); rerender();
     const y = alive().find(z => z.k === k2); toast(`${label(x.m)} ⇄ ${y ? label(y.m) : ''}. Loading a new save resets your party.`, 2600);
   });
   mem.pickAt = Date.now();
@@ -1236,8 +1623,9 @@ function splitShow(from, to) {
 function splitBar() {
   const k = splitIdx(st.ti), tr = splitTrainers(k), done = tr.filter(i => beaten(D.trainers[i].n)).length;
   const cap = capFor(st.ti);
-  return `<div class="splitrow"><button class="split" data-act="pick" aria-label="All trainers by split"><span class="sl"><b>${esc(D.splits[k].n)} split</b> · ${tr.length - done} of ${tr.length} left${cap && cap.cap ? ` · cap ${cap.cap}` : ''}</span><span class="sbar"><i style="width:${tr.length ? Math.round(100 * done / tr.length) : 0}%"></i></span></button><button class="lastb" data-act="lastbeat" aria-label="Jump to the last trainer you beat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button></div>`;
+  return `<div class="splitrow"><button class="split" data-act="pick" aria-label="All trainers by split"><span class="sl"><b>${esc(D.splits[k].n)} split</b> · ${tr.length - done} of ${tr.length} left${cap && cap.cap ? ` · cap ${cap.cap}` : ''}</span><span class="sbar"><i style="width:${tr.length ? Math.round(100 * done / tr.length) : 0}%"></i></span></button></div>`;
 }
+const LASTB = `<button class="lastb" data-act="lastbeat" aria-label="Jump to the last trainer you beat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>`;
 function guidePicks(m) {
   const s = new Set(); if (!G || !G.enc || !G.enc[m]) return s;
   const want = new Set(G.enc[m].pick.map(x => x.toLowerCase()));
@@ -1290,45 +1678,22 @@ function levelRow(me) {
   const lv = lvOf(me), cap = capFor(st.ti);
   return `<div class="lvrow"><span class="nm">${esc(label(me.m))}</span><div class="stp" data-lvq="${esc(me.k)}"><button data-d="-1" aria-label="Level down">−</button><b>Lv ${lv}</b><button data-d="1" aria-label="Level up">+</button></div>${lv !== me.m.level ? `<span class="mut sm">save ${me.m.level}</span>` : ''}</div>`;
 }
-function renderBattle() {
-  const t = D.trainers[st.ti];
-  const pend = pendingEnc(st.ti);
-  let h = splitBar() + delayedChip();
-  h += pend.list.map(encCard).join('');
-  if (pend.earlier.length) h += `<button class="encmore" data-act="earlier">${pend.earlier.length} earlier encounter${pend.earlier.length > 1 ? 's' : ''} not logged ›</button>`;
-  if (pend.list.length && !mem.showTrainer) {
-    h += `<button class="nextup" data-act="showtr"><span class="mut">Then</span>${spr(t.m[0].s, 32)}<b>${esc(t.n)}</b><span class="mut grow">${esc(t.a)}</span><span>▾</span></button>`;
-    $('#v-battle').innerHTML = h;
-    return;
-  }
-  const cap = capFor(st.ti);
-  const totalXp = t.m.reduce((a, m) => a + m.x, 0);
-  const dead = new Set(st.fainted[t.n] || []);
-  const me = activeMon();
-  const plan = st.plans[t.n];
-  const b = bat(t); const f = fieldOf(t);
-  const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length;
-  const isB = beaten(t.n);
-  const mine = viewMons();
-  const extra = [f.weather ? (f.weather === 'Sun' ? '☀ Sun' : f.weather === 'Rain' ? '☂ Rain' : f.weather === 'Hail' ? '❄ Hail' : '≋ Sand') : '', t.d ? 'Doubles' : ''].filter(Boolean);
-  h += `<div class="th${isB ? ' done' : ''}${mem.enter === 'next' ? ' enter' : ''}">
+// Battle = quick view of trainers (like the mastersheet). Plans = the planning hub with your mons, calcs and plans.
+function renderBattle() { if (st.tab === 'plans') renderPlans(); else renderQuick(); }
+function trainerHead(t, withBeat) {
+  const f = fieldOf(t), isB = beaten(t.n), cap = leaderCap(t);
+  const extra = [f.weather ? (f.weather === 'Sun' ? '☀ Sun' : f.weather === 'Rain' ? '☂ Rain' : f.weather === 'Hail' ? '❄ Hail' : '≋ Sand') : '', t.d ? 'Doubles' : '', !withBeat && cap ? `cap ${cap}` : ''].filter(Boolean);
+  return `<div class="th${withBeat ? '' : ' thp'}${isB && withBeat ? ' done' : ''}${mem.enter === 'next' ? ' enter' : ''}">
     <div class="thnav"><button class="navb" data-act="prev" aria-label="Previous trainer">‹</button>
       <button class="tname" data-act="pick"><span class="n">${esc(t.n.replace(/ @ .*$/, ''))}</span><span class="a">${esc(t.a)}${extra.length ? ' · ' + extra.join(' · ') : ''} ▾</span></button>
       <button class="navb" data-act="next" aria-label="Next trainer">›</button></div>
     ${t.no ? `<div class="tnote">${t.no.map(esc).join('<br>')}</div>` : ''}
-    <button class="beat${isB ? ' on' : ''}" data-act="beat">${isB ? '✓ Beaten · tap to undo' : 'Beat · next trainer ›'}</button></div>`;
-  if (plan) h += planCard(t, plan);
-  else h += `<button class="planbtn" data-act="plan">＋ Plan this fight</button>`;
-  h += `<div class="mine"><div class="hd"><div class="fvt" role="group" aria-label="Show party or whole box"><button class="${st.monView === 'party' ? 'on' : ''}" data-mview="party">Party</button><button class="${st.monView === 'party' ? '' : 'on'}" data-mview="box">Box</button></div><span>${st.monView === 'party' ? `hold a mon to swap it${st.partyOver.length ? ' · <button class="lnk" data-act="resetparty">reset party</button>' : ''}` : st.save ? 'from your save' : curSave() ? 'from your last save' : ''}</span></div><div class="strip${mine.length > 4 ? ' two' : ''}" id="mstrip">`;
-  if (!curSave()) h += `<button class="mm more" data-act="load" style="width:auto;padding:10px 14px">Load your .sav to see calcs vs your team</button>`;
-  for (const x of mine) h += monTile(x, me && x.k === me.k, t, mine.length > 4 ? 40 : 48);
-  h += `</div>${levelRow(me)}</div>`;
-  const gv = st.foeView !== 'detail';
-  h += `<div class="fhd"><span></span><div class="fvt" role="group" aria-label="Team view"><button class="${gv ? 'on' : ''}" data-fv="glance">Glance</button><button class="${gv ? '' : 'on'}" data-fv="detail">Details</button></div></div>`;
-  h += `<div class="foes${gv ? ' g' : ''}">`;
-  // after a KO, show their remaining mons in the order the switch-in AI sends them against your selected mon
-  let ord = t.m.map((_, j) => j), rank = {};
-  const koList = st.fainted[t.n] || [];
+    ${withBeat ? `<div class="beatrow"><button class="beat${isB ? ' on' : ''}" data-act="beat">${isB ? '✓ Beaten · tap to undo' : 'Beat · next trainer ›'}</button>${LASTB}</div>` : ''}</div>`;
+}
+// after a KO, their remaining mons in the order the switch-in AI sends them against your selected mon
+function foeOrder(t, me) {
+  const f = fieldOf(t), koList = st.fainted[t.n] || [];
+  let ord = t.m.map((_, j) => j); const rank = {};
   if (me && koList.length && !t.d) {
     const d2 = new Set(koList); let cur = koList[koList.length - 1]; const seq = [];
     for (let n = 0; n < t.m.length; n++) {
@@ -1340,6 +1705,58 @@ function renderBattle() {
     seq.forEach((j, n) => rank[j] = n);
     ord = seq.concat(koList.filter(j => !seq.includes(j)));
   }
+  return {ord, rank, koList};
+}
+const posTag = (rk, j, t, koList, long) => rk != null ? `<span class="lead${rk === 0 ? ' nx1' : ' nxn'}">${rk === 0 ? (long ? 'COMES OUT NEXT' : 'NEXT') : ['', '2ND', '3RD', '4TH', '5TH', '6TH'][rk] || ''}</span>` : !koList.length && (j === 0 || (t.d && j === 1)) ? '<span class="lead">LEAD</span>' : '';
+function renderQuick() {
+  const t = D.trainers[st.ti];
+  const pend = pendingEnc(st.ti);
+  let h = delayedChip();
+  h += pend.list.map(encCard).join('');
+  if (pend.earlier.length) h += `<button class="encmore" data-act="earlier">${pend.earlier.length} earlier encounter${pend.earlier.length > 1 ? 's' : ''} not logged ›</button>`;
+  if (pend.list.length && !mem.showTrainer) {
+    h += `<button class="nextup" data-act="showtr"><span class="mut">Then</span>${spr(t.m[0].s, 32)}<b>${esc(t.n)}</b><span class="mut grow">${esc(t.a)}</span><span>▾</span></button>`;
+    $('#v-battle').innerHTML = h; applyTheme();
+    return;
+  }
+  const totalXp = t.m.reduce((a, m) => a + m.x, 0);
+  const dead = new Set(st.fainted[t.n] || []);
+  const b = bat(t);
+  const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length;
+  h += trainerHead(t, true);
+  if (st.plans[t.n]) h += `<button class="planlink" data-goplans>Battle plan for this fight <span>›</span></button>`;
+  const {ord, rank, koList} = foeOrder(t, activeMon());
+  h += `<div class="foes q">`;
+  for (const j of ord) {
+    const m = t.m[j];
+    h += `<article class="foe q${dead.has(j) ? ' dead' : ''}${rank[j] === 0 ? ' upnext' : ''}" data-j="${j}">${posTag(rank[j], j, t, koList)}
+      <div class="qt">${spr(m.s, 36)}<div class="qn"><b>${esc(m.s)}</b><span class="lv">Lv${m.l}<i>+${m.x}</i></span></div>
+        <button class="kobtn" data-act="ko" aria-label="${dead.has(j) ? 'Undo faint' : 'Mark fainted'}">${dead.has(j) ? '✕' : SKULL}</button></div>
+      <div class="qm">${m.i ? `<span class="gi">◆ ${esc(m.i)}</span>` : ''}<span>${esc(m.a)} · ${esc(m.n)}</span></div>
+      <div class="qmv">${m.m.map(x => { const inf = mvInfo(x), nm = String(x).replace(/[*?]$/, ''); const sh = shortMv(nm); return `<span class="qmc${sh.length > 11 ? ' xs' : sh.length > 9 ? ' s' : ''}" data-mvi="${esc(nm)}" style="background:${TYPE_C[inf ? inf.t : ''] || '#888'}">${esc(sh)}</span>`; }).join('')}</div>
+      ${m.dz ? `<div class="qdz">${m.dz.map(esc).join(' · ')}</div>` : ''}</article>`;
+  }
+  h += `</div><p class="mut sm" style="margin:8px 4px 0">Tap a mon to calc it · hold a move for what it does.</p>`;
+  h += `<div class="tot"><span>Total EXP <b>+${totalXp.toLocaleString()}</b></span>${touched ? '<button class="resetk" data-act="resetko">Reset fight</button>' : ''}</div>`;
+  $('#v-battle').innerHTML = h; mem.enter = null; applyTheme();
+}
+function renderPlans() {
+  const t = D.trainers[st.ti];
+  let h = '';
+  const dead = new Set(st.fainted[t.n] || []);
+  const me = activeMon();
+  const plan = st.plans[t.n];
+  const b = bat(t); const f = fieldOf(t);
+  const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length;
+  h += trainerHead(t, false);
+  if (plan) h += planCard(t, plan);
+  else h += `<button class="planbtn" data-act="plan">＋ Plan this fight</button>`;
+  const gv = st.foeView !== 'detail';
+  // one "vs" picker instead of the Party/Box strip: the team calcs below are worked out against this mon
+  h += `<div class="pdesk"><div class="fhd"><b class="pdh">Their team</b><div class="fvt" role="group" aria-label="Team view"><button class="${gv ? 'on' : ''}" data-fv="glance">Glance</button><button class="${gv ? '' : 'on'}" data-fv="detail">Details</button></div></div>
+    ${curSave() ? `<button class="vsel" data-act="pickme"><span class="mut">Calcs vs</span>${me ? `${spr(me.m.species, 30)}<b>${esc(label(me.m))}</b><span class="mut">Lv${fightLv(me, t)}</span>` : '<span class="mut">pick a mon</span>'}<span class="wc">▾</span></button>` : `<button class="vsel" data-act="load"><span class="mut">Load your .sav to see calcs vs your team</span></button>`}`;
+  h += `<div class="foes${gv ? ' g' : ''}">`;
+  const {ord, rank, koList} = foeOrder(t, me);
   ord.forEach(j => {
     const m = t.m[j];
     const nx = me && !dead.has(j) ? L.nextMon(t.m, dead, j, {species: calcName(me.m.species), ability: me.m.ability}, f.weather) : null;
@@ -1353,7 +1770,7 @@ function renderBattle() {
       const tagG = rk != null ? `<span class="lead${rk === 0 ? ' nx1' : ' nxn'}">${rk === 0 ? 'NEXT' : ['', '2ND', '3RD', '4TH', '5TH', '6TH'][rk] || ''}</span>` : !koList.length && (j === 0 || (t.d && j === 1)) ? '<span class="lead">LEAD</span>' : '';
       h += `<article class="foe g${dead.has(j) ? ' dead' : ''}${rk === 0 ? ' upnext' : ''}" data-j="${j}">${tagG}
         <div class="gr"><div class="gid">${spr(m.s, 34)}<div class="gn"><b>${esc(m.s)}<span class="lv">${m.l}</span></b>${m.i ? `<div class="gm gi">◆ ${esc(m.i)}</div>` : ''}<div class="gm">${esc(m.a)} · ${esc(m.n)}</div></div></div>
-          <div class="gmv">${m.m.map((x, i) => { const inf = mvInfo(x); return `<span class="gmc" data-gm="${j}-${i}" style="background:${TYPE_C[inf ? inf.t : ''] || '#888'}">${esc(shortMv(String(x).replace(/[*?]$/, '')))}</span>`; }).join('')}</div>
+          <div class="gmv">${m.m.map((x, i) => { const inf = mvInfo(x); return `<span class="gmc" data-gm="${j}-${i}" data-mvi="${esc(String(x).replace(/[*?]$/, ''))}" style="background:${TYPE_C[inf ? inf.t : ''] || '#888'}">${esc(shortMv(String(x).replace(/[*?]$/, '')))}</span>`; }).join('')}</div>
           <button class="kobtn" data-act="ko" aria-label="${dead.has(j) ? 'Undo faint' : 'Mark fainted'}">${dead.has(j) ? '✕' : SKULL}</button></div>
         <div class="gbt"><span class="gs" data-gs="${j}">${me && !dead.has(j) ? '<span class="mut">…</span>' : ''}</span>${m.dz ? `<span class="gdz">${m.dz.map(esc).join(' · ')}</span>` : ''}</div></article>`;
       return;
@@ -1375,10 +1792,9 @@ function renderBattle() {
   if (t.d) h += `<p class="mut" style="font-size:12.5px;margin:8px 4px 0">Doubles: the next-mon guesses use your selected mon as the one on the field.</p>`;
   else if (koList.length && me) h += `<p class="mut" style="font-size:12.5px;margin:8px 4px 0">Order after your KO: who the switch-in AI sends next against ${esc(label(me.m))}. Pick a different mon above to see it change.</p>`;
 
-  h += `</div><div class="tot"><span>Total EXP <b>+${totalXp.toLocaleString()}</b></span>${touched ? '<button class="resetk" data-act="resetko">Reset fight</button>' : ''}</div>`;
-  $('#v-battle').innerHTML = h; mem.enter = null; applyTheme();
-  const ms = $('#mstrip'), on = ms && ms.querySelector('.mm.on');
-  if (on) ms.scrollLeft = Math.max(0, on.offsetLeft - ms.clientWidth / 2 + on.offsetWidth / 2);
+  h += `</div><div class="tot"><span></span>${touched ? '<button class="resetk" data-act="resetko">Reset fight</button>' : ''}</div></div>`;
+  h += plansSection();
+  $('#v-plans').innerHTML = h; mem.enter = null; applyTheme();
   if (me) setTimeout(() => gv ? fillGlance(t, me) : fillSums(t, me), 0);
 }
 function partyToCap() {
@@ -1437,7 +1853,7 @@ function closeSheet() {
   const sh = $('#sheet');
   if (sh.classList.contains('on')) { sh.classList.add('out'); clearTimeout(sheetT); sheetT = setTimeout(() => sh.classList.remove('out'), 190); }
   sh.classList.remove('on'); document.body.style.overflow = ''; closeMonPick();
-  if (mem.calc) { mem.calc = null; if (st.calcOpen) { st.calcOpen = null; touchState(); } if (st.tab === 'battle') renderBattle(); }
+  if (mem.calc) { mem.calc = null; if (st.calcOpen) { st.calcOpen = null; touchState(); } if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); }
   if (mem.afterClose) { const f = mem.afterClose; mem.afterClose = null; f(); }
   if (mem.needRender) { mem.needRender = false; rerender(); }
 }
@@ -1467,7 +1883,7 @@ function openPicker() {
     $('#tq').addEventListener('input', e => draw(e.target.value));
   });
 }
-function gotoTrainer(i) { st.ti = i; mem.showTrainer = false; touchState(); closeSheet(); setTab('battle', true); window.scrollTo({top: 0}); }
+function gotoTrainer(i) { st.ti = i; mem.showTrainer = false; touchState(); closeSheet(); setTab(st.tab === 'plans' ? 'plans' : 'battle', true); window.scrollTo({top: 0}); }
 // ================= small mon tiles, quick sums, plan card
 function monTile(x, on, t, px = 48) {
   const m = x.m, hp = hpFrac(x, t), lv = lvOf(x);
@@ -1553,6 +1969,20 @@ function dropPlan(t) {
     PF.forEach(k => q[k] = nx[k]); q.alts = alts; q.upd = Date.now(); st.plans[t.n] = q; touchPlan(t.n);
   } else { delete st.plans[t.n]; st.planDel[t.n] = Date.now(); touchPlan(t.n); }
 }
+// the mons a plan actually uses: the lead, then everyone who appears in a step, in order
+function planMons(p) {
+  const a = alive(), out = [], seen = new Set(), add = y => { if (y && !seen.has(y.k)) { seen.add(y.k); out.push(y); } };
+  add(a.find(x => label(x.m) === p.lead));
+  for (const s of p.steps || []) if (s.me || s.mk) add(stepMon(s));
+  return out;
+}
+function planMonsRow(t, p, sim, tap) {
+  const ms = planMons(p); if (!ms.length) return '';
+  const end = (sim && sim.lvEnd) || {};
+  return `<div class="pmons">${ms.map((y, i) => { const a = fightLv(y, t), b = end[y.k] || a;
+    return `<${tap ? `button data-pmon="${esc(y.k)}"` : 'span'} class="pmon">${spr(y.m.species, 30)}<span><b>${esc(label(y.m))}</b><i>${i === 0 && label(y.m) === p.lead ? 'lead · ' : ''}Lv ${a}${b > a ? `→${b}` : ''}</i></span></${tap ? 'button' : 'span'}>`; }).join('')}</div>`;
+}
+const capNote = cap => cap ? `<p class="capn">Gym leader · everyone at Lv ${cap}, 1 exp from ${cap + 1}. KOs level mons up as the plan goes.</p>` : '';
 function planCard(t, p) {
   const steps = (p.steps || []).filter(s => s.kind || s.txt || s.foe != null || s.me);
   const all = plansOf(t.n), act = all.find(x => x.active) || {};
@@ -1560,16 +1990,15 @@ function planCard(t, p) {
   const sim = simPlan(t, steps);
   return `<div class="card plan"><div class="hd"><b>Battle plan</b><span class="grow"></span><button class="ib" data-planadd aria-label="Start another plan for this fight">＋</button><button class="btn sm" data-act="plan">Edit</button><button class="ib" data-planmin="${esc(t.n)}" aria-label="Minimise plan">▾</button></div>
     ${all.length > 1 ? `<div class="ptabs">${all.map(x => `<button class="${x.active ? 'on' : ''}" data-plansw="${x.pid || 1}">${esc(planName(t.n, x))}</button>`).join('')}</div>` : ''}
-    ${p.lead || (p.team && p.team.length) ? `<div class="meta2">${p.lead ? `<span>Lead: <b style="color:var(--ink)">${esc(p.lead)}</b></span>` : ''}${p.team && p.team.length ? `<span>Team: ${p.team.map(esc).join(', ')}</span>` : ''}</div>` : ''}
-    ${steps.length ? `<ol class="steps">${steps.map((s, i) => s.kind ? `<li class="sxw${sxOpen(t, s, i)}" data-sx="${esc(stepKey(t, s, i))}"><div class="skb">${stepBody(t, s, sim[i])}</div>${stepDetail(t, s, sim[i], i, 'card')}</li>` : `<li><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
+    ${planMonsRow(t, p, sim, false)}${steps.length ? capNote(sim.cap) : ''}
+    ${steps.length ? `<ol class="steps">${steps.map((s, i) => s.kind ? `<li class="sxw" data-sx="${(p.steps || []).indexOf(s)}"><div class="skb">${stepBody(t, s, sim[i])}</div></li>` : `<li><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
     ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ''}</div>`;
 }
 
 
 function openMePicker() {
-  const xs = alive();
-  const body = `<div class="lst">${xs.map(x => `<button class="li" data-pickme="${esc(x.k)}">${spr(x.m.species, 48)}<div class="grow"><div class="nm">${esc(label(x.m))} <span class="nn mut">Lv${lvOf(x)}</span></div><div class="sub">${esc(x.loc)} · ${esc(x.m.nature)} · ${x.m.moves.map(esc).join(', ')}</div></div></button>`).join('')}</div>`;
-  openSheet('Pick your mon', body);
+  const me = activeMon();
+  openMonPick('Calcs vs', myPickItems(me ? me.k : null), v => { st.active = v; touchState(); renderBattle(); });
 }
 
 // ================= calc sheet (every change is stored per fight)
@@ -1586,7 +2015,9 @@ function drawCalc(resultsOnly) {
   const c = mem.calc; if (!c) return;
   const t = c.t, foeSet = t.m[c.j], x = calcMe();
   const b = bat(t), ms = b.me[x.k] || {}, fs = b.foe[c.j] || {}, ff = b.f;
-  const meO = meInput(x, t);
+  // opened from a plan step: use the level the plan has this mon at by then (gym leader exp)
+  if (c.lvAt && (c.lvAt.k !== x.k || c.lvAt.j !== c.j)) c.lvAt = null;
+  const meO = meInput(x, t, c.lvAt ? {level: c.lvAt.lv} : {});
   const meMax = L.mkMon(Object.assign({}, meO, {curHP: undefined})).maxHP();
   const meHP = Math.min(meMax, meO.curHP != null ? meO.curHP : meMax);
   const foeMax = L.mkMon(foeInput(foeSet)).maxHP();
@@ -1594,12 +2025,11 @@ function drawCalc(resultsOnly) {
   const f = fieldOf(t);
   let r;
   try { r = L.run(meO, foeInput(foeSet, t, c.j), f); } catch (e) { $('#cb').innerHTML = `<div class="empty">Calc error: ${esc(e.message)}</div>`; return; }
-  const likely = new Set(L.aiPicks(r.theirs, aiTarget(x, t), t.ai).map(p => p.z.name));
   const rows = (arr, mine) => arr.map(z => {
     const add = mine && !z.err ? `<button class="addp" data-addmv="${esc(z.name)}" aria-label="Add ${esc(z.name)} to the battle plan">＋</button>`
-      : !mine && !z.err && !z.status ? `<button class="addp th" data-addfoe="${esc(z.name)}" aria-label="Add their ${esc(z.name)} to the battle plan">＋</button>` : '';
-    const aic = !mine && likely.has(z.name) ? ' ai' : '';
-    if (z.err || z.status) return `<${z.note ? 'details' : 'div'} class="rl c st${mine ? ' mine' : ''}${aic}"><${z.note ? 'summary' : 'div'} class="rs">${mchip(shortMv(z.name))}<span class="pc mut">${z.err ? '?' : z.reactive ? 'reactive' : 'status'}</span><span class="kot"></span>${add}</${z.note ? 'summary' : 'div'}>${z.note ? `<div class="rd"><div>${esc(z.note)}</div></div>` : ''}</${z.note ? 'details' : 'div'}>`;
+      : !mine && !z.err ? `<button class="addp thm" data-addfoe="${esc(z.name)}" aria-label="Add their ${esc(z.name)} to the battle plan">＋</button>` : '';
+    const aic = '';
+    if (z.err || z.status) return `<${z.note ? 'details' : 'div'} class="rl c st${mine ? ' mine' : ' thm'}${aic}"><${z.note ? 'summary' : 'div'} class="rs">${mchip(shortMv(z.name))}<span class="pc mut">${z.err ? '?' : z.reactive ? 'reactive' : 'status'}</span><span class="kot"></span>${add}</${z.note ? 'summary' : 'div'}>${z.note ? `<div class="rd"><div>${esc(z.note)}</div></div>` : ''}</${z.note ? 'details' : 'div'}>`;
     const lo = 100 * z.lo / z.mx, hi = 100 * z.hi / z.mx, hpP = 100 * z.hp / z.mx;
     const kill = z.kills > 0, ck = !kill && z.critKills > 0;
     const cls = mine ? (kill ? ' kill' : '') : (kill ? ' ohko' : ck ? ' critko' : '');
@@ -1607,8 +2037,8 @@ function drawCalc(resultsOnly) {
     const tag = mine ? (z.pct && kill ? `KO ${kt}` : esc(koShort(z.ko)) || '—') : kill ? (z.kills === z.n ? 'KILLS' : `kills ${kt}`) : ck ? 'crit kills' : (esc(koShort(z.ko)) || '—');
     const rollTxt = z.kills === z.n ? 'kills every roll' : z.kills ? (z.pct ? `kills ${kt} of the time` : `kills ${kt} rolls`) : z.critKills ? `crit kills ${killTxt(z, 1)}` : '';
     const sw = z.swHi != null ? `<div><b>If you switch</b> ${z.swLo}–${z.swHi} HP to the mon leaving</div>` : '';
-    return `<details class="rl c${mine ? ' mine' : ' th'}${cls}${aic}"><summary class="rs">${mchip(shortMv(z.name))}<span class="pc">${lo.toFixed(0)}–${hi.toFixed(0)}%</span><span class="kot">${tag}</span>${add}
-      <span class="dbar"><i class="rng" style="left:${Math.min(lo, 100)}%;width:${Math.max(1.5, Math.min(hi, 100) - Math.min(lo, 100))}%"></i><span class="hpm" style="left:calc(${Math.min(hpP, 100)}% - 1px)"></span></span></summary>
+    return `<details class="rl c${mine ? ' mine' : ' thm'}${cls}${aic}"><summary class="rs">${mchip(shortMv(z.name))}<span class="pc">${lo.toFixed(0)}–${hi.toFixed(0)}%</span><span class="kot">${tag}</span>${add}
+</summary>
       <div class="rd"><div><b>Normal</b> ${z.lo}–${z.hi} HP <span>(${lo.toFixed(1)}–${hi.toFixed(1)}%)</span></div><div><b>Crit</b> ${z.clo}–${z.chi} HP <span>(${(100 * z.clo / z.mx).toFixed(1)}–${(100 * z.chi / z.mx).toFixed(1)}%)</span></div>${sw}<div>${rollTxt ? rollTxt + ' · ' : ''}${esc(koShort(z.ko)) || 'no KO'} · target has ${z.hp}/${z.mx} HP</div>${z.note ? `<div class="nte">${esc(z.note)}</div>` : ''}</div></details>`;
   }).join('');
   const sp = r.sMe > r.sFoe ? ['f', 'You move first'] : r.sMe < r.sFoe ? ['s', 'They move first'] : ['t', 'Speed tie'];
@@ -1622,9 +2052,10 @@ function drawCalc(resultsOnly) {
   }
   const results = `<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>${nxl}
     <div class="rh">You → ${esc(foeSet.s)}</div><div class="res c">${rows(r.mine, true)}</div>
-    <div class="rh">${esc(foeSet.s)} → you <span class="lg"><i class="r"></i>kills <i class="y"></i>crit <i class="d"></i>AI likely</span></div><div class="res c">${rows(r.theirs, false)}</div>`;
+    <div class="rh">${esc(foeSet.s)} → you <span class="lg"><b class="kr">kills</b> <b class="ky">crit kills</b></span></div><div class="res c">${rows(r.theirs, false)}</div>`;
   if (resultsOnly) { $('#cres').innerHTML = results; drawCalcPlan(); return; }
-  const lv = lvOf(x);
+  const lv = meO.level, cap = leaderCap(t);
+  const lvNote = c.lvAt ? `plan level at this step` : cap && lv === cap ? `cap · 1 exp from ${cap + 1}` : lv !== x.m.level ? `save Lv ${x.m.level}` : '';
 
   const meSt = ms.st != null ? ms.st : (x.m.status || '');
   const stat = (side, cur) => `<div class="seg" data-st="${side}">${['', 'par', 'brn', 'psn', 'tox', 'slp'].map(s => `<button class="${s === cur ? 'on' : ''}" data-v="${s}">${s ? s.toUpperCase() : 'OK'}</button>`).join('')}</div>`;
@@ -1636,8 +2067,8 @@ function drawCalc(resultsOnly) {
   const anyMods = (ms.b && Object.keys(ms.b).length) || (fs.b && Object.keys(fs.b).length) || ms.st != null || fs.st || ff.myRef || ff.myLS || ff.foeRef || ff.foeLS || ff.weather != null;
   $('#cb').innerHTML = `<div class="vs2 c">
     <div class="side2"><button class="whob" data-pick="me" aria-label="Change your mon">${spr(x.m.species, 34)}<span class="wn">${esc(label(x.m))}</span><span class="wc">▾</span></button>
-      <div class="lvr"><span class="mut">Lv</span><button class="sb" data-lvd="-1" aria-label="Level down">−</button><input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}" aria-label="Level"><button class="sb" data-lvd="1" aria-label="Level up">+</button></div>
-      ${lv !== x.m.level ? `<div class="mut sm2">save Lv ${x.m.level}</div>` : ''}
+      <div class="lvr"><span class="mut">Lv</span><button class="sb" data-lvd="-1" aria-label="Level down" ${cap && lv <= cap && !c.lvAt ? 'disabled' : ''}>−</button><input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}" aria-label="Level"><button class="sb" data-lvd="1" aria-label="Level up">+</button></div>
+      ${lvNote ? `<div class="mut sm2">${lvNote}</div>` : ''}
       <div class="iar"><button class="ia it mine${x.m.itemFrom != null ? ' chg' : ''}" data-myitem="${esc(x.k)}" aria-label="Change held item">${x.m.item ? '◆ ' + esc(x.m.item) : '＋ Item'}</button>${chipIA('ab', x.m.ability)}</div>
       <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cMeHP" type="number" inputmode="numeric" min="1" max="${meMax}" value="${meHP}" aria-label="Your HP"><span class="mut">/ ${meMax}</span><button class="sb w" data-full="me">Full</button></div></div>
     <div class="side2"><div class="whorow"><button class="whob" data-pick="foe" aria-label="Change their mon">${spr(foeSet.s, 34)}<span class="wn">${esc(foeSet.s)} <span class="mut">${foeSet.l}</span></span><span class="wc">▾</span></button><button class="kobtn${(st.fainted[t.n] || []).includes(c.j) ? ' on' : ''}" data-cko aria-label="${(st.fainted[t.n] || []).includes(c.j) ? 'Undo faint' : 'Mark fainted'}">${(st.fainted[t.n] || []).includes(c.j) ? '✕' : SKULL}</button></div>
@@ -1726,7 +2157,7 @@ function calcEvents(e) {
   if (tg.closest('[data-openplan]')) { closeSheet(); openPlan(); return true; }
   const lvb = tg.closest('[data-lvd]');
   if (lvb) {
-    const y = calcMe(); setLevel(y, lvOf(y) + +lvb.dataset.lvd, () => drawCalc()); return true;
+    const y = calcMe(), cur = c.lvAt ? c.lvAt.lv : fightLv(y, t); c.lvAt = null; setLevel(y, cur + +lvb.dataset.lvd, () => drawCalc()); return true;
   }
   const fu = tg.closest('[data-full]');
   if (fu) {
@@ -1777,23 +2208,56 @@ const killTxt = (z, crit) => { const k = crit ? z.critKills : z.kills; return z.
 const pctR = z => `${Math.round(100 * z.lo / z.mx)}–${Math.round(100 * z.hi / z.mx)}%`;
 // Walk the plan in order. HP carries over as a range: worst case (their max roll, your min roll) to best case.
 // A switch-in takes the move the AI picked against the mon that was out before it.
+// Gym leaders: everyone starts at the cap, 1 exp short of the next level. A KO shares the foe's exp between the mons
+// that faced it (Gen 3 rule), levels them up, and every later step is worked out at the new level.
 function simPlan(t, steps) {
   const f = fieldOf(t), myHP = {}, foeHP = {}; let prev = null;
-  const startMe = x => { const o = meInput(x, t), v = o.curHP != null ? o.curHP : L.mkMon(Object.assign({}, o, {curHP: undefined})).maxHP(); return [v, v]; };
+  const cap = leaderCap(t), lvS = {}, part = {}, gone = new Set();
+  const lvAt = x => lvS[x.k] ? lvS[x.k].lv : fightLv(x, t);
+  const maxAt = (x, lv) => L.mkMon(Object.assign(meInput(x, t, {level: lv}), {curHP: undefined})).maxHP();
+  const startMe = x => { const o = meInput(x, t, {level: lvAt(x)}), v = o.curHP != null ? o.curHP : maxAt(x, lvAt(x)); return [v, v]; };
   const startFoe = j => { const s = bat(t).foe[j], v = s && s.hp != null ? s.hp : L.mkMon(foeInput(t.m[j])).maxHP(); return [v, v]; };
   const mid = h => Math.max(1, Math.round((h[0] + h[1]) / 2));
-  const runAt = (x, hx, j, hf) => L.run(meInput(x, t, {curHP: mid(hx)}), foeInput(t.m[j], t, j, {curHP: mid(hf)}), f);
+  const runAt = (x, hx, j, hf) => L.run(meInput(x, t, {curHP: mid(hx), level: lvAt(x)}), foeInput(t.m[j], t, j, {curHP: mid(hf)}), f);
+  const meet = (x, j) => { if (!(myHP[x.k] && myHP[x.k][1] <= 0)) (part[j] || (part[j] = new Set())).add(x.k); };
+  const award = (out, j) => {
+    if (!cap || gone.has(j) || out.hf1[0] > 0) return;
+    gone.add(j);
+    const all = alive(), ks = [...(part[j] || [])].filter(k => !(myHP[k] && myHP[k][1] <= 0));
+    if (!ks.length) return;
+    const each = Math.floor(t.m[j].x / ks.length), E = window.EKSav;
+    out.xp = {each, n: ks.length, sure: out.hf1[1] <= 0, ups: []};
+    for (const k of ks) {
+      const y = all.find(z => z.k === k); if (!y) continue;
+      const g = growthOf(y), lv0 = lvAt(y);
+      if (!g) { out.xp.ups.push({name: label(y.m), unk: true}); continue; }
+      const S = lvS[k] || (lvS[k] = {lv: lv0, exp: E.expFor(lv0 + 1, g) - 1});
+      const gain = Math.floor(each * (/Lucky Egg/i.test(y.m.item || '') ? 1.5 : 1));
+      S.exp += gain; const from = S.lv;
+      while (S.lv < 100 && S.exp >= E.expFor(S.lv + 1, g)) S.lv++;
+      const u = {k, name: label(y.m), from, to: S.lv, gain, left: S.lv < 100 ? E.expFor(S.lv + 1, g) - S.exp : 0};
+      if (S.lv > from) {
+        // max HP goes up on a level-up and current HP goes up by the same amount
+        let d = 0; try { d = maxAt(y, S.lv) - maxAt(y, from); } catch (e) {}
+        if (myHP[k]) myHP[k] = myHP[k].map(v => v > 0 ? v + d : v);
+        u.learn = learnsBetween(y, from, S.lv).map(q => q.mv);
+        const sp = normSp(y.m.species); u.evo = (EVO[sp] || []).find(ev => ev.lv && ev.lv > from && ev.lv <= S.lv) || null;
+      }
+      out.xp.ups.push(u);
+    }
+  };
   const hit = (h, ps) => {
     const d = ps.filter(p => p.z && !p.z.status && !p.z.err);
     const worst = Math.max(0, ...d.map(p => p.z.hi)), best = d.length === ps.length && d.length ? Math.min(...d.map(p => p.z.lo)) : 0;
     return [Math.max(0, h[0] - worst), Math.max(0, h[1] - best)];
   };
-  return steps.map((s, si) => {
+  const res = steps.map((s, si) => {
     const x = s.me || s.mk ? stepMon(s) : null, j = s.foe != null && t.m[s.foe] ? s.foe : null;
-    if (!s.kind) { if (x && j != null) prev = {x, j}; return null; }
+    if (!s.kind) { if (x && j != null) { prev = {x, j}; meet(x, j); } return null; }
     if (!x || j == null) return null;
     const hx = myHP[x.k] || startMe(x), hf = foeHP[j] || startFoe(j);
-    const out = {x, m: t.m[j], hx0: hx, hf0: hf, foeDown: hf[1] <= 0, meDown: hx[1] <= 0};
+    const out = {x, m: t.m[j], hx0: hx, hf0: hf, foeDown: hf[1] <= 0, meDown: hx[1] <= 0, lv: lvAt(x), cap};
+    if (!out.meDown) meet(x, j);
     if (out.foeDown || out.meDown) { out.hx1 = hx; out.hf1 = hf; prev = {x, j}; return out; }
     let r; try { r = runAt(x, hx, j, hf); } catch (e) { return null; }
     out.r = r; const tgt = aiTarget(x, t);
@@ -1830,9 +2294,13 @@ function simPlan(t, steps) {
         if (meFirst && dmg && mine.hi >= hf[0]) out.mayKO = true;
       }
     }
-    out.hx1 = myHP[x.k] || hx; out.hf1 = foeHP[j] || hf;
+    out.hf1 = foeHP[j] || hf;
+    award(out, j);
+    out.hx1 = myHP[x.k] || hx;
     prev = {x, j}; return out;
   });
+  res.cap = cap; res.lvEnd = {}; for (const [k, v] of Object.entries(lvS)) res.lvEnd[k] = v.lv;
+  return res;
 }
 function pickTxt(p) {
   const z = p.z; if (!z) return '';
@@ -1841,42 +2309,60 @@ function pickTxt(p) {
   const dmg = z.status || z.err ? (z.reactive ? 'reactive' : 'status') : `${pctR(z)}${k === 'k' ? ` · kills${z.kills === z.n ? '' : ' ' + killTxt(z)}` : k === 'c' ? ' · crit kills' : ''}`;
   return `<span class="tho ${k}"><span class="tn">${esc(shortMv(z.name))}</span> ${dmg}${why ? `<span class="why">${why}</span>` : ''}</span>`;
 }
-// tap a step to see every number behind it
-const stepKey = (t, s, i) => [t.n, i, s.kind, s.mv || '', s.mk || s.me || ''].join('|');
-function stepDetail(t, s, inf, i, ctx) {
-  if (!inf || !inf.r) return '';
-  const r = inf.r, me = r.me, fo = r.foe, f = fieldOf(t);
+// tap a step: a popup with every number behind it, and prev/next to check the plan through
+function stepPop(i) {
+  const t = mem.calc ? mem.calc.t : D.trainers[st.ti], p = st.plans[t.n]; if (!p) return;
+  const steps = p.steps, idx = steps.map((s, k) => s.kind ? k : -1).filter(k => k >= 0);
+  if (!steps[i] || !steps[i].kind) return;
+  const sim = simPlan(t, steps), s = steps[i], inf = sim[i], pos = idx.indexOf(i);
+  mem.spop = i; mem.monPeek = false;
+  if (!inf || !inf.r) { openPeek(`Step ${pos + 1} of ${idx.length}`, `<div class="spop">${stepBody(t, s, inf)}<p class="mut sm">Pick both mons for this step to see the numbers.</p></div>`); return; }
+  const r = inf.r, me = r.me, fo = r.foe, f = fieldOf(t), who = label(inf.x.m), m = t.m[s.foe];
   const hr = h => h[0] === h[1] ? `${h[0]}` : `${h[0]}–${h[1]}`;
-  const monLine = (who, p, h0, h1, spd) => `<div class="sdr"><b>${who}</b> ${esc(p.name)} Lv${p.level} · ${esc(p.nature || '')} · ${esc(p.ability || '—')}${p.item ? ` · ◆ ${esc(p.item)}` : ''}
-    <div class="mut">HP ${hr(h0)} → ${hr(h1)} of ${p.maxHP()} · Atk ${p.stats.atk} · Def ${p.stats.def} · SpA ${p.stats.spa} · SpD ${p.stats.spd} · Spe ${spd}</div></div>`;
-  let h = monLine('You', me, inf.hx0, inf.hx1, r.sMe) + monLine('Them', fo, inf.hf0, inf.hf1, r.sFoe);
-  h += `<div class="sdr">${r.sMe > r.sFoe ? 'You move first' : r.sMe < r.sFoe ? 'They move first' : 'Speed tie'} (${r.sMe} vs ${r.sFoe})${f.weather ? ` · ${esc(f.weather)}` : ''}${t.d ? ' · doubles' : ''}${BADGE_TXT[t.b] ? ` · ${esc(BADGE_TXT[t.b])}` : ''}</div>`;
-  const row = (z, tag) => z.status || z.err
-    ? `<div class="sdm"><span class="tn">${esc(z.name)}</span> <span class="mut">${z.err ? 'no calc' : z.reactive ? 'reactive' : 'status'}</span>${tag}${z.note ? `<div class="mut sm2">${esc(z.note)}</div>` : ''}</div>`
-    : `<div class="sdm${z.kills > 0 ? ' k' : z.critKills > 0 ? ' c' : ''}"><span class="tn">${esc(z.name)}</span> ${z.lo}–${z.hi} HP <span class="mut">(${pctR(z)})</span> · crit ${z.clo}–${z.chi}${z.kills ? ` · kills ${killTxt(z)}` : ''}${z.critKills ? ` · crit kills ${killTxt(z, 1)}` : ''}${z.ko ? ` · ${esc(z.ko)}` : ''}${tag}${z.note ? `<div class="mut sm2">${esc(z.note)}</div>` : ''}</div>`;
-  if (s.kind === 'move' && inf.mine) h += `<div class="sdh">Your ${esc(inf.mine.name)} <span class="mut">vs ${me.curHP() === me.maxHP() && fo.curHP() === fo.maxHP() ? 'full HP' : `${fo.curHP()} HP`}</span></div>` + row(inf.mine, '');
-  const pk = new Map((inf.picks || []).filter(p => p.z).map(p => [p.z.name, p]));
-  const why = p => !p ? '<span class="why0">unlikely</span>' : `<span class="why">${p.why === 'kill' ? (p.p >= 1 ? 'sees kill' : `sees kill ${Math.round(p.p * 100)}%`) : p.why === 'best' ? 'top damage' : p.why === 'maybe' ? 'may roll top' : p.why === 'random' ? 'random AI' : 'possible'}</span>`;
-  const head = s.kind === 'foe' ? `${esc(fo.name)}'s moves on ${esc(me.name)}` : s.kind === 'switch' ? (inf.free ? `Their moves on ${esc(me.name)} (free switch, no hit)` : `Their moves on ${esc(me.name)}${inf.vs ? ` <span class="mut">(AI chose vs ${esc(label(inf.vs.m))})</span>` : ''}`)
-    : inf.manual ? 'Their moves <span class="mut">(their move is its own step)</span>' : inf.noReply ? 'Their moves <span class="mut">(you KO first)</span>' : 'Their moves';
+  const bar = (h0, h1, mx) => { const w = v => Math.max(0, Math.min(100, 100 * v / mx)); return `<div class="sphp"><i class="b" style="width:${w(h1[1])}%"></i><i class="a" style="width:${w(h1[0])}%"></i></div><div class="sphpt"><b>${hr(h1)}</b><span class="mut"> / ${mx} HP</span>${h0[0] !== h1[0] || h0[1] !== h1[1] ? `<span class="mut"> · was ${hr(h0)}</span>` : ''}</div>`; };
+  const card = (side, p2, sp, h0, h1, spd, mvs) => `<div class="spm ${side}"><div class="spmh">${spr(sp, 40)}<div><b>${esc(side === 'you' ? who : p2.name)}</b><div class="mut sm2">Lv${p2.level} · ${esc(p2.nature || '')}</div></div></div>
+    <div class="spmi">${esc(p2.ability || '—')}${p2.item ? ` · <span class="gi">◆ ${esc(p2.item)}</span>` : ''}</div>${bar(h0, h1, p2.maxHP())}
+    <div class="spst">${['atk', 'def', 'spa', 'spd'].map((k, n) => `<span><i>${['Atk', 'Def', 'SpA', 'SpD'][n]}</i>${p2.stats[k]}</span>`).join('')}<span><i>Spe</i>${spd}</span></div></div>`;
+  const tag = z => z.status || z.err ? '' : z.kills === z.n ? '<span class="kk">KILLS</span>' : z.kills ? `<span class="kk">kills ${killTxt(z)}</span>` : z.critKills ? `<span class="kc">crit kills ${killTxt(z, 1)}</span>` : (/(O|\d+)HKO/.exec(z.ko || '') ? `<span class="kn">${esc(koShort(z.ko))}</span>` : '');
+  const mrow = (z, pill) => `<div class="smr"><div class="smr1">${mchip(shortMv(z.name))}<span class="grow"></span>${tag(z)}${pill || ''}</div>
+    <div class="smr2">${z.status || z.err ? `<span class="mut">${z.err ? 'no calc' : z.reactive ? 'reactive' : 'status move'}</span>` : `<b>${z.lo}–${z.hi} HP</b><span class="dot">·</span>${pctR(z)}<span class="dot">·</span><span class="mut">crit ${z.clo}–${z.chi}</span>`}</div>${z.note ? `<div class="smr3">${esc(z.note)}</div>` : ''}</div>`;
+  const pk = new Map((inf.picks || []).filter(q => q.z).map(q => [q.z.name, q]));
+  const pill = q => !q ? '<span class="aip off">unlikely</span>' : `<span class="aip">${q.why === 'kill' ? (q.p >= 1 ? 'sees kill' : `sees kill ${Math.round(q.p * 100)}%`) : q.why === 'best' ? 'top damage' : q.why === 'maybe' ? 'may roll top' : q.why === 'random' ? 'random AI' : 'possible'}</span>`;
   const isMv = z => z.name === s.mv || L.fixMove(z.name) === L.fixMove(s.mv);
-  h += `<div class="sdh">${head}</div>` + r.theirs.map(z => row(z, s.kind === 'foe' ? (isMv(z) ? ' <span class="why">used</span>' : '') : inf.free || inf.manual ? '' : ' ' + why(pk.get(z.name)))).join('');
-  h += `<div class="sdn">Damage is vs HP at the start of this step (middle of the range). HP after: worst case (their max roll, your min roll) to best case.</div>`;
-  h += ctx === 'calc' ? `<button class="btn sm" data-pgo="${i}">Load in calc</button>` : `<button class="btn sm" data-sgo="${s.foe}" data-mk="${esc(inf.x.k)}">Open in calc</button>`;
-  return `<div class="sdx">${h}</div>`;
+  const title = s.kind === 'foe' ? `${esc(m.s)} uses ${esc(s.mv)} on ${esc(who)}` : s.kind === 'switch' ? `Switch to ${esc(who)} vs ${esc(m.s)}` : `${esc(who)} uses ${esc(s.mv)} on ${esc(m.s)}`;
+  let h = `<div class="spop"><div class="spnav"><button class="btn sm" data-spgo="${pos > 0 ? idx[pos - 1] : ''}" ${pos > 0 ? '' : 'disabled'}>‹ Prev</button><span class="mut">Step ${pos + 1} of ${idx.length}</span><button class="btn sm" data-spgo="${pos < idx.length - 1 ? idx[pos + 1] : ''}" ${pos < idx.length - 1 ? '' : 'disabled'}>Next ›</button></div>
+    <div class="sptitle">${title}</div>
+    <div class="spvs">${card('you', me, inf.x.m.species, inf.hx0, inf.hx1, r.sMe)}${card('them', fo, m.s, inf.hf0, inf.hf1, r.sFoe)}</div>
+    <div class="spspd ${r.sMe > r.sFoe ? 'f' : r.sMe < r.sFoe ? 's' : ''}">${r.sMe > r.sFoe ? 'You move first' : r.sMe < r.sFoe ? 'They move first' : 'Speed tie'} · ${r.sMe} vs ${r.sFoe}${f.weather ? ` · ${esc(f.weather)}` : ''}${t.d ? ' · doubles' : ''}</div>`;
+  if (s.kind === 'move' && inf.mine) h += `<div class="sps"><h4>Your move</h4>${mrow(inf.mine, '')}${inf.noReply ? '<p class="spn good">You KO first, so they don\'t get to move.</p>' : ''}</div>`;
+  const head = s.kind === 'foe' ? 'Their move' : s.kind === 'switch' ? (inf.free ? 'Free switch: nothing hits you coming in' : `What hits ${esc(who)} coming in`) : inf.manual ? 'Their moves (their move is its own step)' : 'Their reply';
+  const sub = s.kind === 'switch' && inf.vs ? `<p class="spn">The AI picked its move against ${esc(label(inf.vs.m))}, before you switched.</p>` : '';
+  const list = s.kind === 'foe' ? r.theirs.filter(isMv) : r.theirs;
+  h += `<div class="sps"><h4>${head}</h4>${sub}${list.map(z => mrow(z, s.kind === 'foe' || inf.free || inf.manual ? '' : pill(pk.get(z.name)))).join('')}</div>`;
+  if (s.kind === 'foe' && r.theirs.length > 1) h += `<details class="sps spo"><summary>Its other moves</summary>${r.theirs.filter(z => !isMv(z)).map(z => mrow(z, '')).join('')}</details>`;
+  if (inf.xp) h += `<div class="sps"><h4>Exp</h4><div class="smr">${xpLine(inf.xp)}</div><p class="spn">Gym leader: everyone starts at Lv ${inf.cap}, 1 exp short of ${inf.cap + 1}. Exp from a KO is shared by the mons that faced it, and later steps use the new level.</p></div>`;
+  h += `<p class="spn">Damage is worked out from the HP at the start of this step. The HP bars show what's left after it: dark = worst case (their max roll, your min roll), light = best case.</p>`;
+  h += `<div class="spfoot"><button class="btn pri" data-spcalc="${i}">Open in calc</button></div></div>`;
+  openPeek(`Battle plan`, h);
+  $('#peekPn').scrollTop = 0;
 }
-const sxOpen = (t, s, i) => (mem.stepOpen || {})[stepKey(t, s, i)] ? ' open' : '';
+function xpLine(xp) {
+  const ups = xp.ups.map(u => u.unk ? `<span class="mut">${esc(u.name)}: growth rate unknown</span>`
+    : u.to > u.from ? `<b class="lvu">${esc(u.name)} Lv ${u.from}→${u.to}</b>${u.evo ? `<span class="warn">evolves at ${u.evo.lv}</span>` : ''}${u.learn && u.learn.length ? `<span class="mut">learns ${u.learn.map(esc).join(', ')}</span>` : ''}`
+    : `<span class="mut">${esc(u.name)} ${u.left.toLocaleString()} exp to Lv ${u.from + 1}</span>`).join('');
+  return `<span class="xpl"><span class="xpg">${xp.sure ? '' : 'if it KOs: '}+${xp.each.toLocaleString()} exp${xp.n > 1 ? ` each (${xp.n} shared)` : ''}</span>${ups}</span>`;
+}
 function stepBody(t, s, inf) {
   const m = s.foe != null ? t.m[s.foe] : null;
-  const who = inf ? label(inf.x.m) : (s.me || '?');
+  const nm = inf ? label(inf.x.m) : (s.me || '?'), lvTag = inf && inf.cap && inf.lv > inf.cap ? ` <span class="lvt">Lv${inf.lv}</span>` : '';
   let h = s.kind === 'foe'
-    ? `<div class="sh1">${m ? spr(m.s, 26) : ''}<span><strong>${esc(m ? m.s : '?')}</strong> · ${esc(shortMv(s.mv))} <span class="mut">on ${esc(who)}</span></span></div>`
-    : `<div class="sh1">${inf ? spr(inf.x.m.species, 26) : ''}<span>${s.kind === 'switch' ? `⇄ Switch to <strong>${esc(who)}</strong>` : `<strong>${esc(who)}</strong> · ${esc(shortMv(s.mv))}`}${m ? ` <span class="mut">vs ${esc(m.s)}</span>` : ''}</span></div>`;
+    ? `<div class="sh1">${m ? spr(m.s, 26) : ''}<span><strong>${esc(m ? m.s : '?')}</strong> · ${esc(shortMv(s.mv))} <span class="mut">on ${esc(nm)}</span>${lvTag}</span></div>`
+    : `<div class="sh1">${inf ? spr(inf.x.m.species, 26) : ''}<span>${s.kind === 'switch' ? `⇄ Switch to <strong>${esc(nm)}</strong>${lvTag}` : `<strong>${esc(nm)}</strong>${lvTag} · ${esc(shortMv(s.mv))}`}${m ? ` <span class="mut">vs ${esc(m.s)}</span>` : ''}</span></div>`;
   if (inf) {
     let d = '';
     const hr = h => h[0] === h[1] ? `${h[0]}` : `${h[0]}–${h[1]}`;
     if (inf.foeDown) d += `<span class="warn">${esc(m.s)} has already fainted by this step</span>`;
-    else if (inf.meDown) d += `<span class="warn">${esc(who)} has fainted by this step (worst case)</span>`;
+    else if (inf.meDown) d += `<span class="warn">${esc(nm)} has fainted by this step (worst case)</span>`;
     else {
       if (s.kind === 'move' && inf.mine) {
         const z = inf.mine;
@@ -1889,8 +2375,9 @@ function stepBody(t, s, inf) {
       else d += inf.noReply ? `<span class="lbl good">You KO first. No reply.</span>` : inf.noMove ? `<span class="lbl warn">They KO you first.</span>` : `<span class="lbl">Their reply${inf.mayKO ? ' <span class="mut">(if you don\'t KO first)</span>' : ''}:</span>`;
       if (s.kind !== 'foe' && !inf.manual && !inf.noReply && !inf.free) d += (inf.picks || []).map(pickTxt).join('') || '<span class="mut">nothing that works</span>';
       if (s.kind === 'switch' && inf.picks && inf.picks.some(p => p.z && /Pursuit/.test(p.z.name))) d += `<span class="mut sm2">Pursuit hits the mon leaving at double power.</span>`;
-      if (s.kind === 'foe') d += `<span class="hpc">${esc(who)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP</span>`;
-      else d += `<span class="hpc">${esc(who)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP · ${esc(m.s)} ${hr(inf.hf0)}→<strong>${hr(inf.hf1)}</strong></span>`;
+      if (s.kind === 'foe') d += `<span class="hpc">${esc(nm)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP</span>`;
+      else d += `<span class="hpc">${esc(nm)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP · ${esc(m.s)} ${hr(inf.hf0)}→<strong>${hr(inf.hf1)}</strong></span>`;
+      if (inf.xp) d += xpLine(inf.xp);
     }
     h += `<div class="sd">${d}</div>`;
   }
@@ -1908,10 +2395,10 @@ function drawCalcPlan() {
   const pall = plansOf(t.n), pact = pall.find(z => z.active);
   el.innerHTML = `<div class="cph"><b>Battle plan${pall.length > 1 && pact ? ` · ${esc(planName(t.n, pact))}` : ''}</b><span class="mut">${steps.length ? `${steps.length} step${steps.length > 1 ? 's' : ''}` : 'tap ＋ on a move'}</span><button class="btn sm" data-openplan>Edit plan</button></div>
     <div class="swr"><span class="mut">⇄ Add a switch${lastMon ? ` from ${esc(label(lastMon.m))}` : ''} to</span><div class="swl">${others.map(y => `<button data-addsw="${esc(y.k)}" class="${y.k === x.k ? 'cur' : ''}">${spr(y.m.species, 26)}${esc(label(y.m))}</button>`).join('')}</div></div>
-    ${steps.length ? `<div class="psl">${steps.map((s, i) => `<div class="pst"><span class="pnum">${i + 1}</span>${s.kind ? `<div class="pgo sxw${sxOpen(t, s, i)}" data-sx="${esc(stepKey(t, s, i))}" role="button" tabindex="0">${stepBody(t, s, sim[i])}${stepDetail(t, s, sim[i], i, 'calc')}</div>` : `<button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc"><div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}</button>`}<button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
+    ${steps.length ? `<div class="psl">${steps.map((s, i) => `<div class="pst"><span class="pnum">${i + 1}</span>${s.kind ? `<div class="pgo sxw" data-sx="${p.steps.indexOf(s)}" role="button" tabindex="0">${stepBody(t, s, sim[i])}</div>` : `<button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc"><div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}</button>`}<button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
 }
 // sprite picker popup (used instead of dropdowns)
-function myPickItems(cur) { return alive().map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${lvOf(y)}`, on: y.k === cur, pty: y.party})); }
+function myPickItems(cur) { const t = mem.calc ? mem.calc.t : D.trainers[st.ti]; return alive().map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${fightLv(y, t)}`, on: y.k === cur, pty: y.party})); }
 function openMonPick(title, items, cb) {
   mem.pickCb = cb; mem.pickAt = 0;
   let el = $('#mpick'); if (!el) { el = document.createElement('div'); el.id = 'mpick'; el.className = 'mpick'; document.body.appendChild(el); }
@@ -1926,10 +2413,24 @@ const ITEM_GROUPS = [
   ['Survive & heal', ['Leftovers', 'Shell Bell', 'Focus Band', 'Bright Powder', 'Lax Incense', 'Deep Sea Scale', 'White Herb']],
   ['Berries', ['Sitrus Berry', 'Oran Berry', 'Lum Berry', 'Cheri Berry', 'Chesto Berry', 'Pecha Berry', 'Rawst Berry', 'Persim Berry', 'Liechi Berry', 'Salac Berry', 'Petaya Berry', 'Ganlon Berry', 'Apicot Berry', 'Leppa Berry']],
 ];
+const STAR = on => `<svg width="18" height="18" viewBox="0 0 24 24" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>`;
+function allItems() { return [...new Set(ITEM_GROUPS.flatMap(([, its]) => its).concat(Object.keys(ITEM_INFO).filter(n => !/^[A-Z][a-z]+[A-Z]/.test(n) && !/Scarf$/.test(n))))].sort(); }
+// type to find an item; starred ones sit at the top
 function openItemPick(k) {
   const x = myMons().find(y => y.k === k); if (!x) return;
   const cur = x.m.item || '', saveIt = x.m.itemFrom != null ? x.m.itemFrom : cur;
-  const row = n => { const v = n ? infoFor('it', n) : null; return `<button class="mpr${n === cur ? ' on' : ''}" data-mpi="${esc(n || '—')}"><b>${n ? esc(n) : 'No item'}</b><span>${n ? esc(v.d) : 'Hold nothing.'}</span></button>`; };
+  if (!Array.isArray(st.favItems)) st.favItems = ['Oran Berry', 'Lum Berry'];
+  const items = allItems();
+  const row = n => { const v = n ? infoFor('it', n) : null, fav = st.favItems.includes(n);
+    return `<div class="mpr2${n === cur ? ' on' : ''}"><button class="mpr" data-mpi="${esc(n || '—')}"><b>${n ? esc(n) : 'No item'}</b><span>${n ? esc(v.d) : 'Hold nothing.'}</span></button>${n ? `<button class="fav${fav ? ' on' : ''}" data-fav="${esc(n)}" aria-label="${fav ? 'Unstar' : 'Star'} ${esc(n)}">${STAR(fav)}</button>` : ''}</div>`; };
+  const list = q => {
+    const ql = q.trim().toLowerCase();
+    if (!ql) return `${x.m.itemFrom != null ? `<button class="mpr back" data-mpi="${esc(saveIt || '—')}"><b>Back to save item</b><span>${esc(saveIt || 'No item')}</span></button>` : ''}
+      ${st.favItems.length ? `<div class="mpgh">Starred</div>${st.favItems.map(row).join('')}` : ''}${row('')}
+      ${ITEM_GROUPS.map(([g, its]) => `<div class="mpgh">${g}</div>${its.filter(n => !st.favItems.includes(n)).map(row).join('')}`).join('')}`;
+    const hits = items.filter(n => n.toLowerCase().includes(ql)).sort((a, b) => (st.favItems.includes(b) - st.favItems.includes(a)) || (b.toLowerCase().startsWith(ql) - a.toLowerCase().startsWith(ql)) || a.localeCompare(b));
+    return hits.map(row).join('') || '<p class="mut sm" style="margin:6px 2px">No item matches</p>';
+  };
   let el = $('#mpick'); if (!el) { el = document.createElement('div'); el.id = 'mpick'; el.className = 'mpick'; document.body.appendChild(el); }
   mem.pickCb = v => {
     const it = v === '—' ? '' : v;
@@ -1940,11 +2441,19 @@ function openItemPick(k) {
     toast(it ? `${label(x.m)} now holds ${it} everywhere in the app` : `${label(x.m)} holds nothing now`, 2200);
   };
   el.innerHTML = `<div class="mpb" data-mpx></div><div class="mpp" role="dialog" aria-label="Held item"><div class="mph"><b>${esc(label(x.m))}'s item</b><button class="xbtn" data-mpx aria-label="Close">×</button></div>
-    <p class="mut sm" style="margin:0 2px 8px">Used in every calc, plan and glance until you change it. In your save: <b>${esc(saveIt || 'nothing')}</b>.</p>
-    <div class="mpl">${x.m.itemFrom != null ? `<button class="mpr back" data-mpi="${esc(saveIt || '—')}"><b>↩ Back to save item</b><span>${esc(saveIt || 'No item')}</span></button>` : ''}${row('')}
-    ${ITEM_GROUPS.map(([g, its]) => `<div class="mpgh">${g}</div>${its.map(row).join('')}`).join('')}</div></div>`;
+    <input type="search" id="itq" class="itq" placeholder="Type an item…" autocomplete="off" autocorrect="off" autocapitalize="words" enterkeyhint="done">
+    <p class="mut sm" style="margin:6px 2px 8px">In your save: <b>${esc(saveIt || 'nothing')}</b>. What you pick is used everywhere in the app.</p>
+    <div class="mpl" id="itl">${list('')}</div></div>`;
   el.classList.add('on');
-  const on = el.querySelector('.mpr.on'); if (on) on.scrollIntoView({block: 'center'});
+  const inp = $('#itq'); inp.focus();
+  inp.addEventListener('input', () => { $('#itl').innerHTML = list(inp.value); });
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { const first = $('#itl [data-mpi]'); if (first) first.click(); } });
+  el.addEventListener('click', e => {
+    const f = e.target.closest('[data-fav]'); if (!f) return;
+    e.stopPropagation(); const n = f.dataset.fav;
+    st.favItems = st.favItems.includes(n) ? st.favItems.filter(q => q !== n) : st.favItems.concat(n); touchState();
+    $('#itl').innerHTML = list(inp.value);
+  }, true);
 }
 function closeMonPick() { const el = $('#mpick'); if (el && el.classList.contains('on')) { el.classList.remove('on'); mem.pickCb = null; } }
 function monPickClick(e) {
@@ -1962,6 +2471,7 @@ function openPlan() {
   const p = clone(st.plans[t.n] || {lead: '', team: [], steps: [], notes: ''});
   if (!p.steps.length) p.steps = [{foe: 0, me: '', txt: ''}];
   const save = () => {
+    p.team = planMons(p).map(y => label(y.m));
     const clean = Object.assign({}, p, {steps: p.steps.filter(s => s.kind || s.txt || s.me || s.foe != null), upd: Date.now(), area: t.a});
     if (planEmpty(clean) && !(clean.alts || []).length && !clean.pid) { if (st.plans[t.n]) { delete st.plans[t.n]; st.planDel[t.n] = Date.now(); } }
     else { st.plans[t.n] = clean; delete st.planDel[t.n]; }
@@ -1973,14 +2483,12 @@ function openPlan() {
     ? `<button class="pkb" data-pk="foe" data-pi="${i}">${j != null && t.m[j] ? `${spr(t.m[j].s, 30)}<span>vs ${esc(t.m[j].s)}</span>` : '<span class="mut">their mon</span>'}<span class="wc">▾</span></button>`
     : `<button class="pkb" data-pk="${k}" data-pi="${i}">${x ? `${spr(x.m.species, 30)}<span>${esc(label(x.m))}</span>` : nm ? `<span>${esc(nm)}</span>` : `<span class="mut">${k === 'lead' ? '— no lead —' : 'your mon'}</span>`}<span class="wc">▾</span></button>`;
   const draw = () => {
-    const team = new Set(p.team);
     $('#pe').innerHTML = `
       ${plansOf(t.n).length > 1 || p.nm ? `<label class="f">Plan name</label><input type="text" id="pName" value="${esc(p.nm || '')}" placeholder="${esc(planName(t.n, {pid: p.pid || 1}))}">` : ''}
       <label class="f">Lead</label>${pkBtn('lead', -1, leadMon(), null)}
-      <label class="f">Team for this fight</label><div class="chips">${alive().map(x => `<button class="${team.has(label(x.m)) ? 'on' : ''}" data-team="${esc(label(x.m))}">${spr(x.m.species, 36)}${esc(label(x.m))}</button>`).join('')}</div>
-      <label class="f">Order & switches</label>
-      ${(sim = simPlan(t, p.steps), '')}${p.steps.map((s, i) => s.kind ? `<div class="stp2 k" data-i="${i}"><div class="r1"><b>${i + 1}</b><div class="grow skb sxw${sxOpen(t, s, i)}" data-sx="${esc(stepKey(t, s, i))}">${stepBody(t, s, sim[i])}${stepDetail(t, s, sim[i], i, 'edit')}</div><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div>
-        <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="Note (optional)"><button class="btn sm" data-calc>Calc</button></div></div>` : `<div class="stp2" data-i="${i}"><div class="r1"><b>${i + 1}</b>
+      ${(sim = simPlan(t, p.steps), '')}<label class="f">Mons in this plan</label>${planMonsRow(t, p, sim, true) || '<p class="mut sm" style="margin:2px">None yet. They show up here as you add steps.</p>'}${capNote(sim.cap)}
+      <label class="f">Order & switches</label>${p.steps.map((s, i) => s.kind ? `<div class="stp2 k" data-i="${i}"><div class="r1"><b>${i + 1}</b><div class="grow skb sxw" data-sx="${i}">${stepBody(t, s, sim[i])}</div></div>
+        <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="Note (optional)"><button class="btn sm" data-calc>Calc</button><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>` : `<div class="stp2" data-i="${i}"><div class="r1"><b>${i + 1}</b>
         ${pkBtn('foe', i, null, s.foe)}${pkBtn('me', i, stepMon(s), null, s.me)}</div>
         <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="e.g. Brick Break x2, switch to Horsea on Sludge Bomb"><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>`).join('')}
       <div class="row wrap"><button class="btn sm pri" data-fromcalc>＋ Add from calc</button><button class="btn sm" data-add>＋ Note step</button><button class="btn sm" data-fill>One step per enemy</button></div>
@@ -2013,8 +2521,8 @@ function openPlan() {
         });
         return;
       }
-      if (tg.dataset.team != null) { const n = tg.dataset.team; p.team = p.team.includes(n) ? p.team.filter(x => x !== n) : p.team.concat(n); }
-      else if (tg.dataset.mv) { const k = i + +tg.dataset.mv; if (k < 0 || k >= p.steps.length) return; [p.steps[i], p.steps[k]] = [p.steps[k], p.steps[i]]; }
+      if (tg.dataset.pmon) { peekMon(tg.dataset.pmon); return; }
+      if (tg.dataset.mv) { const k = i + +tg.dataset.mv; if (k < 0 || k >= p.steps.length) return; [p.steps[i], p.steps[k]] = [p.steps[k], p.steps[i]]; }
       else if (tg.hasAttribute('data-del')) p.steps.splice(i, 1);
       else if (tg.hasAttribute('data-add')) { const pv = [...p.steps].reverse().find(x => x.foe != null || x.me); p.steps.push({foe: pv ? pv.foe : null, me: pv ? pv.me || '' : '', mk: pv ? pv.mk : undefined, txt: ''}); }
       else if (tg.hasAttribute('data-fill')) { const have = new Set(p.steps.map(s => s.foe)); t.m.forEach((_, j) => { if (!have.has(j)) p.steps.push({foe: j, me: '', txt: ''}); }); p.steps = p.steps.filter(s => s.foe != null || s.me || s.txt); }
@@ -2031,7 +2539,7 @@ function openPlan() {
       save(); draw();
     });
   });
-  mem.afterClose = () => { if (st.tab === 'battle') renderBattle(); if (st.tab === 'run') renderRun(); };
+  mem.afterClose = () => { if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); if (st.tab === 'run') renderRun(); };
 }
 
 // ================= team tab
@@ -2043,7 +2551,7 @@ function renderTeam() {
       <button class="btn gold" data-act="load">Load .sav</button></div>`;
     return;
   }
-  let h = `<div class="phd"><h2>Party</h2><button class="btn sm" data-act="lvbox">Level up…</button></div><div class="boxg">${myMons().filter(x => x.party).map(x => monTileT(x, false)).join('')}</div>`;
+  let h = `<div class="phd"><h2>Party <span class="mut phint">hold to swap${st.partyOver.length ? ' · <button class="lnk" data-act="resetparty">reset</button>' : ''}</span></h2><button class="btn sm" data-act="lvbox">Level up…</button></div><div class="boxg" id="partyg">${myMons().filter(x => x.party).map(x => monTileT(x, false)).join('')}</div>`;
   for (const b of s.boxes) {
     const dead = b.box === st.deadBox;
     h += `<h2>${dead ? 'Graveyard' : esc(b.name || 'Box ' + b.box)} <span class="mut" style="font-size:14px;font-family:inherit">${dead ? `Box ${b.box}` : ''}</span></h2><div class="boxg">`;
@@ -2430,15 +2938,29 @@ function betweenHere(ti) {
   }
   return {nx, notes, encs: [...new Set(encs)], items, areas: [...areas]};
 }
-function renderGuides() {
+// short guide card for the top of the Run tab; the full notes fold out underneath
+function guideBrief() {
   const t = D.trainers[st.ti], k = splitIdx(st.ti), sp = D.splits[k];
-  let h = `<div class="here"><span class="mut">You're at</span> <b>${esc(t.n)}</b> <span class="mut">· ${esc(t.a)}</span></div>`;
-  if (!G) h += `<div class="card lock"><b>Unlock the guides</b><p class="sm mut">Locked on this copy because the site is public. Enter your key once; it syncs to your other devices.</p>
+  if (!G) return `<div class="card lock"><b>Guide</b><p class="sm mut">Locked on this copy because the site is public. Enter your key once; it syncs to your other devices.</p>
     <div class="row"><input type="text" id="gkey" placeholder="Guide key" autocomplete="off" autocapitalize="off" autocorrect="off"><button class="btn pri" data-act="unlock">Unlock</button></div></div>`;
+  const s = G.splits[k] || {}, top = (l, n) => forMe(l || []).slice(0, n);
+  const plan = top(G.tr[st.ti], 3), dos = top(s.do, 3), wo = top(s.watch, 3);
+  let h = `<div class="card gbrief">`;
+  if (plan.length) h += `<div class="sh">Beating ${esc(t.n.replace(/ @ .*$/, ''))}</div><ul class="gl">${plan.map(gl).join('')}</ul>`;
+  if (dos.length) h += `<div class="sh do">${esc(sp.n)} split</div><ul class="gl">${dos.map(gl).join('')}</ul>`;
+  if (wo.length) h += `<div class="sh wo">Watch out</div><ul class="gl">${wo.map(gl).join('')}</ul>`;
+  h += `<details class="gmore"><summary>Full guide</summary><div id="guideFull">${guidesHtml()}</div></details></div>`;
+  return h;
+}
+function renderGuides() { const el = $('#guideFull'); if (el) { el.innerHTML = guidesHtml(); if (G) drawLibrary(); } }
+function guidesHtml() {
+  const t = D.trainers[st.ti], k = splitIdx(st.ti), sp = D.splits[k];
+  let h = '';
+  if (!G) return '';
   // this trainer: plan from the guides, then what the data says about their team
   const plan = G ? forMe(G.tr[st.ti]) : [];
   const tips = tipsFor(t);
-  h += `<h2>Beating ${esc(t.n)}</h2><div class="card tips">${plan.length ? `<ul class="gl plan">${plan.map(gl).join('')}</ul>` : ''}
+  h += `<h3>Beating ${esc(t.n)}</h3><div class="card tips">${plan.length ? `<ul class="gl plan">${plan.map(gl).join('')}</ul>` : ''}
     ${tips.map(x => `<div class="tip k-${x.k}">${x.s ? spr(x.s, 32) : '<i class="tdot"></i>'}<span>${x.s ? `<b>${esc(x.s)}</b> ` : ''}${esc(x.x)}</span></div>`).join('')}
     ${t.no ? `<ul class="gl">${t.no.map(gl).join('')}</ul>` : ''}</div>`;
   // between here and the next trainer
@@ -2448,9 +2970,9 @@ function renderGuides() {
   for (const m of bw.encs) { const r = encOf(m); lines.push(`<li class="ge"><b>${esc(MET_NAME[m])}</b> encounter <span class="mut">${r ? `· ${r.s}${r.mon ? ': ' + esc(r.mon) : ''}` : '· not logged'}</span></li>`); }
   for (const it of bw.items) lines.push(`<li class="gi"><b>${esc(it.nm)}</b> <span class="mut">· ${esc(it.where)}: ${esc(it.how)}</span>${it.ek ? '' : ' <span class="vn">vanilla spot</span>'}</li>`);
   for (const n of bw.notes) lines.push(gl(n));
-  h += `<h2>Before ${nxT ? esc(nxT.n) : 'the end'}</h2><div class="card">${lines.length ? `<ul class="gl">${lines.join('')}</ul>` : '<p class="mut sm" style="margin:0">Nothing to pick up before the next trainer.</p>'}</div>`;
+  h += `<h3>Before ${nxT ? esc(nxT.n) : 'the end'}</h3><div class="card">${lines.length ? `<ul class="gl">${lines.join('')}</ul>` : '<p class="mut sm" style="margin:0">Nothing to pick up before the next trainer.</p>'}</div>`;
   // this split at a glance
-  h += `<h2>${esc(sp.n)} split</h2>`;
+  h += `<h3>${esc(sp.n)} split</h3>`;
   if (G) {
     const s = G.splits[k] || {};
     const grp = (lbl, list, cls) => { const l = forMe(list); return l.length ? `<div class="sh ${cls}">${lbl}</div>${ul(l)}` : ''; };
@@ -2458,8 +2980,7 @@ function renderGuides() {
     h += `<details class="card basics"><summary>Run basics</summary><div class="sh">How the AI thinks</div>${ul(G.basics.ai)}<div class="sh">General</div>${ul(G.basics.run)}</details>`;
     h += `<div class="srch" style="position:static"><input type="search" id="gq" placeholder="Search all notes" value="${esc(mem.guideQ)}"></div><div id="glib"></div>`;
   } else h += `<p class="mut sm">Unlock the guides to see this split at a glance.</p>`;
-  $('#v-guides').innerHTML = h;
-  if (G) drawLibrary();
+  return h;
 }
 function drawLibrary() {
   const q = mem.guideQ.trim().toLowerCase(); const el = $('#glib'); if (!el) return;
@@ -2592,9 +3113,8 @@ function furthest(r) {
 }
 function renderRun() {
   const r = st.run, s = runStats(r), t = D.trainers[st.ti];
-  let h = `<div class="card runc"><div class="row"><div class="grow"><b style="font-size:17px">This run</b><div class="meta2"><span>Started ${fmtD(r.start)}</span><span>${s.beat} trainers beaten</span><span>Now: ${esc(t.n)}</span></div></div><button class="btn sm" data-act="endrun">End run</button></div>
+  let h = `${splitBar()}<h2 style="margin-top:4px">Guide</h2>${guideBrief()}<div class="card runc" style="margin-top:14px"><div class="row"><div class="grow"><b style="font-size:17px">This run</b><div class="meta2"><span>Started ${fmtD(r.start)}</span><span>${s.beat} trainers beaten</span><span>Now: ${esc(t.n)}</span></div></div><button class="btn sm" data-act="endrun">End run</button></div>
     <div class="stats4"><div><b>${s.caught}</b><span>caught</span></div><div><b>${s.delayed}</b><span>delayed</span></div><div><b>${s.missed}</b><span>missed</span></div><div><b>${s.left}</b><span>left</span></div><div class="red"><b>${s.deaths}</b><span>deaths</span></div></div></div>`;
-  h += plansSection();
   // encounters by split: the split you're in (and the one before) open, the rest folded away
   h += `<h2>Encounters</h2><div class="card encl">`;
   let lastSplit = -1; const curK = splitIdx(st.ti);
@@ -2629,7 +3149,7 @@ function renderRun() {
   h += `<h2>Sync and backup</h2><div class="card" id="syncCard"></div>
     <div class="card" style="margin-top:8px"><p class="sm mut" style="margin:0 0 10px">A backup holds everything: runs, plans, levels, fight notes and your save.</p>
     <div class="row wrap"><button class="btn" data-act="copyb">Copy backup</button><button class="btn" data-act="pasteb">Paste backup</button></div><div id="bk"></div></div>`;
-  $('#v-run').innerHTML = h;
+  $('#v-run').innerHTML = h; if (G) drawLibrary();
   drawSyncCard();
 }
 // each split's theme colour, used to mark the folded encounter lists
@@ -2642,7 +3162,7 @@ function nextFights() {
 }
 function plansSection() {
   const names = Object.keys(st.plans).filter(n => TIDX[n] != null).sort((a, b) => (TPOS[TIDX[a]] || 0) - (TPOS[TIDX[b]] || 0));
-  let h = `<h2>Battle plans</h2>`;
+  let h = `<h2>All plans</h2>`;
   if (!names.length) return h + `<div class="card empty">No plans yet. Open a trainer and tap “Plan this fight”.</div>`;
   const {nt, nb} = nextFights();
   const pin = n => n === nt ? 'Next fight' : n === nb ? 'Next boss' : '';
@@ -2726,8 +3246,9 @@ function drawSyncCard() {
     <button class="btn sm" style="margin-top:10px" data-act="gdisc">Disconnect this device</button>`;
 }
 // ================= tabs, save loading, events, start-up
-const RENDER = {battle: () => renderBattle(), team: () => renderTeam(), guides: () => renderGuides(), dex: () => renderDex(), run: () => renderRun()};
+const RENDER = {battle: () => renderQuick(), plans: () => renderPlans(), team: () => renderTeam(), dex: () => renderDex(), run: () => renderRun()};
 function setTab(t, fromUser) {
+  if (t === 'guides') t = 'run';
   if (!RENDER[t]) t = 'battle';
   applyTheme();
   if (fromUser && st.tab !== t) { st.tab = t; saveLocal(); } else st.tab = t;
@@ -2807,18 +3328,25 @@ function bind() {
     else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('learn')) { if (mem.learn) mem.learn.q = []; showLearn(); }
     else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('on')) closeMonPick();
     else if (e.key === 'Escape' && $('#sheet').classList.contains('on')) closeSheet();
-    else if (st.tab === 'battle' && !$('#sheet').classList.contains('on') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); }
+    else if ((st.tab === 'battle' || st.tab === 'plans') && !$('#sheet').classList.contains('on') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); }
   });
   document.addEventListener('click', e => {
     const tg = e.target;
     // the tap that ends a long press isn't a real tap
-    if (mem.lpFired) { mem.lpFired = false; if (Date.now() - (mem.lpUp || 0) < 450) return; }
+    if (mem.lpFired) { mem.lpFired = false; if (Date.now() - (mem.lpUp || 0) < 450) { e.preventDefault(); return; } }
     if (tg.closest('[data-peekx]')) { if (Date.now() - (mem.peekAt || 0) > 350) closePeek(); return; }
     if (learnClick(e)) return;
-    // a battle-plan step: tap to open or close its full detail (taps inside the detail don't close it)
+    // a battle-plan step: tap for its full detail in a popup
     const sx = tg.closest('[data-sx]');
-    if (sx && !tg.closest('.sdx') && !tg.closest('button:not([data-sx]), input, select')) {
-      sx.classList.toggle('open'); mem.stepOpen = mem.stepOpen || {}; if (sx.classList.contains('open')) mem.stepOpen[sx.dataset.sx] = 1; else delete mem.stepOpen[sx.dataset.sx];
+    if (sx && !tg.closest('button:not([data-sx]), input, select')) { stepPop(+sx.dataset.sx); return; }
+    const spg = tg.closest('[data-spgo]'); if (spg) { if (spg.dataset.spgo !== '') stepPop(+spg.dataset.spgo); return; }
+    const spc = tg.closest('[data-spcalc]');
+    if (spc) {
+      const t = mem.calc ? mem.calc.t : D.trainers[st.ti], s = ((st.plans[t.n] || {}).steps || [])[+spc.dataset.spcalc]; closePeek(); if (!s) return;
+      const y = stepMon(s), inf = simPlan(t, (st.plans[t.n] || {}).steps || [])[+spc.dataset.spcalc];
+      const lvAt = y && inf && inf.lv && inf.lv !== fightLv(y, t) ? {k: y.k, j: s.foe, lv: inf.lv} : null;
+      if (mem.calc) { if (y) { mem.calc.k = y.k; st.active = y.k; } if (s.foe != null) { mem.calc.j = s.foe; st.calcOpen = {n: t.n, j: s.foe}; } mem.calc.lvAt = lvAt; touchState(); drawCalc(); $('#sheetPn').scrollTop = 0; }
+      else { openCalc(s.foe, y ? y.k : undefined); if (mem.calc && lvAt) { mem.calc.lvAt = lvAt; drawCalc(); } }
       return;
     }
     const sgo = tg.closest('[data-sgo]'); if (sgo) { closePeek(); openCalc(+sgo.dataset.sgo, sgo.dataset.mk); return; }
@@ -2831,13 +3359,14 @@ function bind() {
       if (st.monView === 'party' && !viewMons().some(x => x.k === st.active)) { const f0 = viewMons()[0]; if (f0) st.active = f0.k; }
       touchState(); renderBattle(); return;
     }
+    if (tg.closest('[data-goplans]')) { setTab('plans', true); window.scrollTo({top: 0}); return; }
     const pmn = tg.closest('[data-planmin]');
     if (pmn) { const n = pmn.dataset.planmin; if (st.planMin[n]) delete st.planMin[n]; else st.planMin[n] = true; saveLocal(); if (st.tab === 'run') renderRun(); else renderBattle(); return; }
     const psw = tg.closest('[data-plansw]'); if (psw) { switchPlan(D.trainers[st.ti], +psw.dataset.plansw); renderBattle(); return; }
     if (tg.closest('[data-planadd]')) { const t = D.trainers[st.ti]; addPlan(t); delete st.planMin[t.n]; renderBattle(); openPlan(); return; }
     const phd = tg.closest('[data-planhide]');
-    if (phd) { const n = phd.dataset.planhide; if (st.planHide[n]) delete st.planHide[n]; else st.planHide[n] = true; touchState(); renderRun(); return; }
-    if (tg.closest('[data-act="hiddenplans"]')) { mem.showHidden = !mem.showHidden; renderRun(); return; }
+    if (phd) { const n = phd.dataset.planhide; if (st.planHide[n]) delete st.planHide[n]; else st.planHide[n] = true; touchState(); rerender(); return; }
+    if (tg.closest('[data-act="hiddenplans"]')) { mem.showHidden = !mem.showHidden; rerender(); return; }
     const evb = tg.closest('[data-evolve]'); if (evb) { evolveMon(evb.dataset.evolve, evb.dataset.to); return; }
     const evu = tg.closest('[data-unevolve]'); if (evu) { const x = myMons().find(y => y.id === evu.dataset.unevolve); if (x) { delete st.evoOver[x.k]; touchState(); openMon(x.id); toast('Back to the form in your save'); } return; }
     const itb = tg.closest('[data-myitem]'); if (itb) { openItemPick(itb.dataset.myitem); return; }
@@ -2883,8 +3412,12 @@ function bind() {
   });
   // hold a mon: Party view swaps it; anywhere else (Box view strip, calc picker, calc switch chips) shows its profile on top
   let lpT = null;
-  const LP_SEL = '#mstrip .mm[data-me], #mpick:not(.learn) .mpi[data-mpi], [data-addsw], .whob[data-pick="me"]';
+  const LP_SEL = '#mstrip .mm[data-me], #mpick:not(.learn) .mpi[data-mpi], [data-addsw], .whob[data-pick="me"], [data-mvi], #cb .rl .tc, .spop .smr .tc, .foe .mvs .tc, #partyg .bm';
   const lpAction = el => {
+    // hold a move: what it does, with EK's changes
+    if (el.matches('[data-mvi]')) return () => showMoveInfo(el.dataset.mvi);
+    if (el.matches('#partyg .bm')) { const x = myMons().find(y => y.id === el.dataset.mon); return x && !x.dead ? () => openSwap(x.k) : null; }
+    if (el.matches('.tc')) { const n = ((el.querySelector('span') || el).textContent || '').replace(/^HP /, 'Hidden Power '); return n ? () => showMoveInfo(n) : null; }
     if (el.matches('#mstrip .mm')) return st.monView === 'party' ? () => openSwap(el.dataset.me) : () => peekMon(el.dataset.me);
     if (el.matches('.mpi')) { const k = el.dataset.mpi; return myMons().some(y => y.k === k) ? () => { closeMonPick(); peekMon(k); } : null; }
     if (el.matches('[data-addsw]')) return () => peekMon(el.dataset.addsw);
@@ -2924,7 +3457,7 @@ function bind() {
     else if (tg.id === 'cFoe') { c.j = +tg.value; st.calcOpen = {n: c.t.n, j: c.j}; touchState(); drawCalc(); }
     else if (tg.id === 'cMeHP' || tg.id === 'cFoeHP') { const v = parseInt(tg.value, 10); tg.value = isNaN(v) ? tg.max : Math.max(1, Math.min(+tg.max, v)); }
     else if (tg.id === 'cLv') {
-      const x = calcMe(); setLevel(x, +tg.value || 1, () => drawCalc());
+      const x = calcMe(); c.lvAt = null; setLevel(x, +tg.value || 1, () => drawCalc());
     }
   });
 }
@@ -2945,7 +3478,7 @@ function onAct(act, a) {
   else if (act === 'load') $('#savInput').click();
   else if (act === 'beat') beatToggle();
   else if (act === 'lastbeat') jumpLastBeaten();
-  else if (act === 'resetparty') { st.partyOver = []; touchState(); renderBattle(); toast('Party back to your save'); }
+  else if (act === 'resetparty') { st.partyOver = []; touchState(); rerender(); toast('Party back to your save'); }
   else if (act === 'showtr') { mem.showTrainer = true; renderBattle(); }
   else if (act === 'delayed') openDelayed();
   else if (act === 'earlier') openEarlier();
@@ -2959,7 +3492,7 @@ function onAct(act, a) {
     if (arr.length === (st.fainted[t.n] || []).length) arr.push(j);
     if (arr.length) st.fainted[t.n] = arr; else delete st.fainted[t.n];
     touchState(); renderBattle();
-    if (arr.includes(j) && !t.d) { const nx = $('#v-battle .foe.upnext'); if (nx) nx.scrollIntoView({behavior: 'smooth', block: 'center'}); }
+    if (arr.includes(j) && !t.d) { const nx = $(`#v-${st.tab} .foe.upnext`); if (nx) nx.scrollIntoView({behavior: 'smooth', block: 'center'}); }
   }
   else if (act === 'endrun') openEndRun();
   else if (act === 'lvbox') openLevelBox();
@@ -3035,7 +3568,7 @@ async function boot() {
   const gk = window.EK_GUIDE_KEY || st.guideKey;
   if (gk) await unlockGuides(gk, true);
   setTab(st.tab || 'battle');
-  if (st.calcOpen && st.tab === 'battle' && D.trainers[st.ti] && D.trainers[st.ti].n === st.calcOpen.n) openCalc(st.calcOpen.j);
+  if (st.calcOpen && (st.tab === 'battle' || st.tab === 'plans') && D.trainers[st.ti] && D.trainers[st.ti].n === st.calcOpen.n) openCalc(st.calcOpen.j);
   connectCloud();
   if (Gist.on()) { Gist.start(); Gist.syncNow(); setSync('syncing'); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
