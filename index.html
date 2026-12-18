@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Nuztaculus</title>
-<meta name="claude:search" content="Nuztaculus is a phone-first companion app for an Emerald Kaizo nuzlocke. It steps through every trainer in game order with full teams, predicts which Pokémon the AI sends in next, runs quick damage calcs, stores battle plans, and reads a Gen 3 save file to show the party and boxes. It looks like a native mobile app with an emerald header, Pokémon sprites and type-coloured move chips; similar to a damage calculator and a Pokédex in one.">
+<title>EK Pocket</title>
+<meta name="claude:search" content="EK Pocket is a phone-first companion app for an Emerald Kaizo nuzlocke. It steps through every trainer in game order with full teams, predicts which Pokémon the AI sends in next, runs quick damage calcs, stores battle plans, and reads a Gen 3 save file to show the party and boxes. It looks like a native mobile app with an emerald header, Pokémon sprites and type-coloured move chips; similar to a damage calculator and a Pokédex in one.">
 <meta name="theme-color" content="#08372a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Nuztaculus">
+<meta name="apple-mobile-web-app-title" content="EK Pocket">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
@@ -61,8 +61,9 @@ main{max-width:760px;margin:0 auto;padding:12px 12px 24px}
 </style>
 <header class="top">
   <div class="row">
-    <div class="brand"><svg class="gem" viewBox="0 0 24 24"><path fill="#3ddc98" d="M7 3h10l5 6-10 13L2 9z"/><path fill="#a8f5d0" d="M7 3h10l-2 6H9z"/><path fill="#1a9e68" d="M2 9h7l3 13z"/></svg><b>Nuztaculus</b></div>
+    <div class="brand"><svg class="gem" viewBox="0 0 24 24"><path fill="#3ddc98" d="M7 3h10l5 6-10 13L2 9z"/><path fill="#a8f5d0" d="M7 3h10l-2 6H9z"/><path fill="#1a9e68" d="M2 9h7l3 13z"/></svg><b>EK Pocket</b></div>
     <div class="sp"></div>
+    <button class="pill icn" id="labBtn" aria-label="Lab: theorycraft boss fights" title="Lab"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/></svg></button>
     <button class="pill icn" id="saveBtn" aria-label="Load save file" title="Load save file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg></button>
     <button class="pill icn" id="setBtn" aria-label="Settings" title="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><i class="sdot"></i></button>
     <input type="file" id="savInput" hidden>
@@ -95,6 +96,7 @@ main{max-width:760px;margin:0 auto;padding:12px 12px 24px}
 <section class="view" id="v-dex"></section>
 <section class="view" id="v-plans"></section>
 <section class="view" id="v-run"></section>
+<section class="view" id="v-lab"></section>
 </main>
 
 <style>
@@ -372,7 +374,43 @@ input[type=range]{width:100%;accent-color:var(--em);height:28px}
 .pill.icn{padding:0;width:38px;justify-content:center;position:relative}
 #setBtn .sdot{position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:var(--red);display:none}#setBtn.warn .sdot{display:block}
 #setSync b{color:var(--ink)}#setSync .sdot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mut);vertical-align:1px}
-.setg{display:grid;gap:10px}.setg h3{margin:12px 2px 0;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+.setg{display:grid;gap:10px}
+/* Lab */
+.labhd select{width:100%;min-height:42px;border-radius:10px;border:0;box-shadow:inset 0 0 0 1px var(--line);background:var(--card2);color:var(--ink);font-weight:700;padding:0 10px}
+.labfoes{display:flex;flex-wrap:wrap;gap:2px;margin:6px 0 2px}.labpool{display:flex;flex-wrap:wrap;gap:5px}
+.labsub{margin:10px 0;display:flex;flex-wrap:wrap}.labsub button{flex:1 1 auto}
+.lgrid{display:grid;gap:3px;align-items:stretch}.lgh,.lgr{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0}
+.lgr{flex-direction:row;justify-content:flex-start;gap:2px}.lgh small,.lgr small{font-size:10.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.lgr small{max-width:44px}
+.lc{border:0;border-radius:8px;min-height:44px;padding:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-variant-numeric:tabular-nums;color:var(--ink)}
+.lc b{font-size:14px}.lc i{font-style:normal;font-size:10px;font-weight:800;opacity:.8;min-height:12px}
+.v-clean{background:color-mix(in srgb,var(--ok,#2fb67a) 30%,var(--card))}.v-win{background:color-mix(in srgb,#e9b931 32%,var(--card))}
+.v-trade{background:color-mix(in srgb,#ef8a3c 30%,var(--card))}.v-lose{background:color-mix(in srgb,var(--red) 26%,var(--card))}
+.lleg{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;font-size:12px}.lleg span{padding:3px 8px;border-radius:8px}
+.lmon .lmh{display:flex;gap:8px;align-items:center}.lmr{display:flex;gap:3px;margin-top:4px}.lmr .lc{min-height:30px;width:30px;padding:1px}
+.lroles{margin:8px 0 0;padding-left:18px;font-size:13.5px}.lroles li{margin:3px 0}.lroles .r-sweep,.lroles .r-answer{font-weight:700}
+.lroles .r-setup{color:var(--emt,var(--em))}.lroles .r-absorb{color:#3b82c4}
+.lidea{border-left:4px solid var(--line)}.lidea p{margin:4px 0 8px;font-size:13.5px}.lidea.t-good{border-color:var(--ok,#2fb67a)}.lidea.t-ok{border-color:#e9b931}.lidea.t-bad{border-color:var(--red)}.lidea.t-gem{border-color:#8b5cf6}
+.lpop p{margin:8px 0;font-size:14px}.lpop .warn{color:var(--red)}
+.llearn summary{cursor:pointer;list-style:none}.llearn p{margin:8px 0 0;font-size:13.5px}
+.lqa{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.lquiz p{margin:8px 0 0}
+.lablink{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.lablink .mut{font-size:12px;font-weight:500}
+#v-lab .card+.card{margin-top:10px}
+#labBtn.on{background:var(--em);color:#fff}
+.bossbar{display:flex;align-items:center;gap:4px;margin:0 -4px}
+.bnav{border:0;background:none;color:var(--mut);font-size:26px;font-weight:700;width:26px;min-height:80px;padding:0;flex:0 0 auto}
+.bosses{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x proximity;scrollbar-width:none;padding:4px 2px;flex:1;min-width:0}.bosses::-webkit-scrollbar{display:none}
+.bossc{flex:0 0 auto;width:88px;scroll-snap-align:center;border:0;border-radius:14px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line);padding:6px 4px 7px;display:flex;flex-direction:column;align-items:center;gap:1px;color:var(--ink);position:relative}
+.bossc b{font-size:12.5px;line-height:1.15;text-align:center;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bossc small{font-size:10.5px;color:var(--mut);text-align:center;line-height:1.15;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bossc.on{background:color-mix(in srgb,var(--em) 16%,var(--card));box-shadow:inset 0 0 0 2px var(--em)}.bossc.done:not(.on){opacity:.5}
+.bossc em{position:absolute;top:4px;right:4px;font-style:normal;font-size:9.5px;font-weight:800;padding:1px 5px;border-radius:6px;background:var(--em);color:#fff}.bossc.done em{background:var(--mut)}
+.bossinfo{margin-top:10px}.bossinfo h3{margin:0;font-size:17px}.bossinfo .mut{font-size:12.5px}
+.bossteam{display:flex;flex-wrap:wrap;gap:2px;margin:6px 0 2px}.bossteam span{display:flex;flex-direction:column;align-items:center;font-size:10.5px;font-weight:700;color:var(--mut)}
+.bchips{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}.bchips span{font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:8px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line)}
+.lpm{display:flex;align-items:center;gap:3px;border:0;border-radius:9px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line);padding:2px 8px 2px 2px;font-size:12.5px;font-weight:700;color:var(--mut)}
+.lpm.on{background:color-mix(in srgb,var(--em) 16%,var(--card));box-shadow:inset 0 0 0 2px var(--em);color:var(--ink)}
+.labmons summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:8px}.labmons summary::-webkit-details-marker{display:none}
+.labmons summary .f{margin:0 6px 0 0}.labmons summary em{font-style:normal;font-size:12px;color:var(--emt,var(--em));font-weight:700;margin-left:auto}.setg h3{margin:12px 2px 0;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
 .sd .sp{color:var(--mut)}.sd .lbl{color:var(--mut);width:100%}
 .tho{background:var(--card);border-radius:6px;padding:1px 6px;box-shadow:inset 0 0 0 1px var(--line)}
 .tho.k{background:light-dark(#fde5e3,#3a1714);color:var(--red);font-weight:700;box-shadow:none}

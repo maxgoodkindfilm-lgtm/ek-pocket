@@ -1760,7 +1760,6 @@ function renderPlans() {
   h += trainerHead(t, false);
   if (plan) h += planCard(t, plan);
   else h += `<button class="planbtn" data-act="plan">＋ Plan this fight</button>`;
-  h += solverCard(t);
   const gv = st.foeView !== 'detail';
   // one "vs" picker instead of the Party/Box strip: the team calcs below are worked out against this mon
   h += `<div class="pdesk"><div class="fhd"><b class="pdh">Their team</b><div class="fvt" role="group" aria-label="Team view"><button class="${gv ? 'on' : ''}" data-fv="glance">Glance</button><button class="${gv ? '' : 'on'}" data-fv="detail">Details</button></div></div>
@@ -1998,7 +1997,7 @@ function planCard(t, p) {
   const all = plansOf(t.n), act = all.find(x => x.active) || {};
   if (st.planMin[t.n]) return `<button class="card plan pmin" data-planmin="${esc(t.n)}"><b>Battle plan</b><span class="mut grow">${all.length > 1 ? `${esc(planName(t.n, act))} of ${all.length} · ` : ''}${steps.length} step${steps.length === 1 ? '' : 's'}</span><span class="chev">▸</span></button>`;
   const sim = simPlan(t, steps);
-  return `<div class="card plan"><div class="hd"><b>Battle plan</b><span class="grow"></span><button class="ib" data-planadd aria-label="Start another plan for this fight">＋</button>${steps.length ? '<button class="btn sm" data-act="rateplan">Rate it</button>' : ''}<button class="btn sm" data-act="plan">Edit</button><button class="ib" data-planmin="${esc(t.n)}" aria-label="Minimise plan">▾</button></div>
+  return `<div class="card plan"><div class="hd"><b>Battle plan</b><span class="grow"></span><button class="ib" data-planadd aria-label="Start another plan for this fight">＋</button><button class="btn sm" data-act="plan">Edit</button><button class="ib" data-planmin="${esc(t.n)}" aria-label="Minimise plan">▾</button></div>
     ${all.length > 1 ? `<div class="ptabs">${all.map(x => `<button class="${x.active ? 'on' : ''}" data-plansw="${x.pid || 1}">${esc(planName(t.n, x))}</button>`).join('')}</div>` : ''}
     ${planMonsRow(t, p, sim, false)}${steps.length ? capNote(sim.cap) : ''}
     ${steps.length ? `<ol class="steps" data-drag="${esc(t.n)}">${steps.map((s, i) => s.kind ? `<li class="sxw" data-sx="${(p.steps || []).indexOf(s)}" data-dragi="${(p.steps || []).indexOf(s)}"><div class="skb">${stepBody(t, s, sim[i])}</div></li>` : `<li data-dragi="${(p.steps || []).indexOf(s)}"><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
@@ -2012,8 +2011,8 @@ function openMePicker() {
 }
 
 // ================= calc sheet (every change is stored per fight)
-function openCalc(j, mk) {
-  const t = D.trainers[st.ti]; const me = activeMon();
+function openCalc(j, mk, tt) {
+  const t = tt || D.trainers[st.ti]; const me = activeMon();
   if (!me || !t.m[j]) { if (!me) toast('Load a save to calc with your team'); return; }
   mem.calc = {t, j, k: (mk && alive().some(x => x.k === mk)) ? mk : me.k};
   if (!st.calcOpen || st.calcOpen.n !== t.n || st.calcOpen.j !== j) { st.calcOpen = {n: t.n, j}; touchState(); }
@@ -2785,6 +2784,7 @@ const TACTIC_HOW = {
   pinch: () => 'Bring it to that HP before the fight so its ability is already on (1.5x power on its type).',
 };
 function solverCard(t) {
+  mem.solveT = t;   // step popups and buttons act on the fight this card is for (the Lab's boss may not be your current fight)
   const run = mem.solving && mem.solving.n === t.n ? mem.solving : null;
   const so = solveResult(t.n), o = solveOpts();
   let h = `<section class="card solv" id="solvSlot"><div class="solh"><b>Plan finder</b><span class="mut">the safest route through this fight</span></div>`;
@@ -2900,7 +2900,7 @@ function solveUse(t) {
     Object.assign(cur, plan, {pid: Date.now()});
     savePlanObj(t, cur);
   }
-  toast('Saved as a new plan. Your old plan is still in the tabs.');
+  toast(st.tab === 'lab' ? `Saved to your Plans tab for ${t.n}${cur && !planEmpty(cur) ? ' (your old plan is still in its tabs)' : ''}.` : 'Saved as a new plan. Your old plan is still in the tabs.');
   rerender();
 }
 // grade your own plan, step by step
@@ -2970,6 +2970,308 @@ function solverClick(tg, t) {
     if (s) { closePeek(); openCalc(s.foe, s.mk || undefined); }
     return true;
   }
+  return false;
+}
+// ================= Lab: theorycraft hub for boss fights
+// Pick a boss and the mons you'd use. Every number here is worst case: YOUR minimum roll against THEIR maximum roll
+// (and a crit where it matters), from full HP, with the AI's real picks. Paralysis is treated as a chain: it costs
+// you speed and a 25% chance of losing each turn, so anything that only works while you're faster is flagged.
+const LAB_KEY = 'ekpocket.lab';
+const LAB_BOSS = /Leader|Maxie|Archie|Tabitha|Shelly|Matt|Courtney|Red #|Brendan|May #|Wally|Elite|Champion|Steven|Wallace|Keegan/;
+const L_PARA = ['Thunder Wave', 'Stun Spore', 'Glare'], L_SLEEP = ['Hypnosis', 'Sleep Powder', 'Spore', 'Sing', 'Lovely Kiss', 'Grass Whistle', 'Yawn'];
+const L_PARA_SEC = {'Thunderbolt': 0.1, 'Thunder Punch': 0.1, 'Thunder Shock': 0.1, 'Spark': 0.3, 'Body Slam': 0.3, 'Lick': 0.3, 'Thunder': 0.3, 'Zap Cannon': 1, 'Dragon Breath': 0.3, 'Dragonbreath': 0.3, 'Force Palm': 0.3, 'Wild Charge': 0.1};
+const L_BOOM = ['Explosion', 'Self-Destruct', 'Selfdestruct'];
+const L_SETUP = {'Swords Dance': {atk: 2}, 'Dragon Dance': {atk: 1, spe: 1}, 'Bulk Up': {atk: 1, def: 1}, 'Howl': {atk: 1}, 'Meditate': {atk: 1}, 'Sharpen': {atk: 1},
+  'Curse': {atk: 1, def: 1}, 'Belly Drum': {atk: 6}, 'Growth': {spa: 1}, 'Calm Mind': {spa: 1, spd: 1}, 'Tail Glow': {spa: 2}, 'Agility': {spe: 2},
+  'Amnesia': {spd: 2}, 'Iron Defense': {def: 2}, 'Acid Armor': {def: 2}, 'Barrier': {def: 2}, 'Cosmic Power': {def: 1, spd: 1}};
+const L_HEAL = ['Synthesis', 'Morning Sun', 'Moonlight', 'Recover', 'Softboiled', 'Milk Drink', 'Slack Off', 'Rest', 'Wish'];
+const L_NOCONTACT = ['Earthquake', 'Magnitude', 'Rock Slide', 'Rock Throw', 'Rock Tomb', 'Bone Club', 'Bonemerang', 'Bone Rush', 'Self-Destruct', 'Explosion', 'Egg Bomb',
+  'Sludge Bomb', 'Sludge', 'Poison Sting', 'Pin Missile', 'Twineedle', 'Spike Cannon', 'Gust', 'Shadow Ball', 'Swift', 'Hyper Beam', 'Tri Attack', 'Mud Shot', 'Mud-Slap',
+  'Sand Tomb', 'Gunk Shot', 'Air Slash', 'Earth Power', 'Smog', 'Acid', 'Barrage', 'Spit Up', 'Present', 'Night Shade', 'Sonic Boom', 'Shadow Sneak'];
+const AI_FLAG_TXT = [[1, 'Avoids useless moves'], [2, 'Clicks a move it sees kill you (+4)'], [4, 'Weighs move viability (status, setup, heals)'], [8, 'Likes setup and status on turn 1'],
+  [16, 'Takes risky moves (Explosion, OHKO moves, high-crit)'], [32, 'Prefers its strongest move'], [64, 'Baton Pass'], [256, 'HP-aware']];
+
+function labStore() { try { return JSON.parse(localStorage.getItem(LAB_KEY)) || {}; } catch (e) { return {}; } }
+function labSave(o) { try { localStorage.setItem(LAB_KEY, JSON.stringify(o)); } catch (e) {} }
+function labBosses() {
+  const out = []; D.trainers.forEach((t, i) => { if (LAB_BOSS.test(t.n)) out.push(i); });
+  return out.sort((a, b) => (TPOS[a] || 0) - (TPOS[b] || 0));
+}
+function labNextBoss() { const here = TPOS[st.ti] || 0, nb = labBosses().find(i => (TPOS[i] || 0) >= here && !beaten(D.trainers[i].n)); return nb != null ? nb : st.ti; }
+function labBoss() { const s = labStore(); return s.ti != null && D.trainers[s.ti] ? D.trainers[s.ti] : D.trainers[labNextBoss()]; }
+// short name and role for the boss strip
+function bossName(t) {
+  const br = (t.n.match(/\[([^\]]+)\]/) || [])[1], base = t.n.replace(/\s*\[[^\]]+\]/, '');
+  const role = /^Leaders? /.test(base) ? 'Gym leader' : /^Elite Four/.test(base) ? 'Elite Four' : /Champion/.test(base) ? 'Champion' : /Magma/.test(base) ? 'Team Magma' : /Aqua/.test(base) ? 'Team Aqua'
+    : /May|Brendan|Wally/.test(base) ? 'Rival' : /Red/.test(base) ? 'Trainer Red' : 'Boss';
+  const n = base.replace(/^(Leaders?|Elite Four|Pokémon Trainer|Magma Admin|Aqua Admin|Magma Leader|Aqua Leader|Expert|Champion) /, '').replace(/^#\d+ /, '');
+  return {n, sub: br ? `${role} · ${br}` : role};
+}
+function labPool(t) {
+  const s = labStore(), keys = (s.pool || {})[t.n], al = alive();
+  const pool = keys ? al.filter(x => keys.includes(x.k)) : al.filter(x => x.party);
+  return pool.length ? pool : al.slice(0, 6);
+}
+const pctOf = (n, d) => d ? Math.round(1000 * n / d) / 10 : 0;
+const lpct = v => v >= 100 ? '100%+' : (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + '%';
+
+// one matchup, worst case for you
+function labCell(x, t, j, boosts) {
+  const f = fieldOf(t), o = meInput(x, t); if (boosts) o.boosts = addB(o.boosts, boosts);
+  const r = L.run(o, foeInput(t.m[j], t, j), f), myHP = r.me.maxHP(), fHP = r.foe.maxHP();
+  const picks = L.aiPicks(r.theirs, aiTarget(x, t), t.ai).map(p => p.z);
+  let best = null;
+  for (const z of r.mine) {
+    if (z.err || z.status || !(z.lo > 0)) continue;
+    const acc = moveInfo(z.name).acc || 100, k = Math.ceil(fHP / z.lo);
+    if (!best || k < best.k || (k === best.k && (acc > best.acc || (acc === best.acc && z.lo > best.z.lo)))) best = {z, k, acc};
+  }
+  let worst = null, boom = null;
+  for (const z of picks) {
+    if (z.err || z.status || !(z.hi > 0)) continue;
+    if (L_BOOM.includes(L.fixMove(z.name))) { boom = z; continue; }
+    if (!worst || z.hi > worst.hi) worst = z;
+  }
+  const prioMe = best && best.z.prio > 0, prioThem = picks.some(z => z.prio > 0 && !z.status && z.hi > 0);
+  const first = !prioThem && (prioMe || r.sMe > r.sFoe);
+  const k = best ? best.k : Infinity, hi = worst ? worst.hi : 0, chi = worst ? worst.chi : 0;
+  const before = n => first ? n - 1 : n;
+  const winAt = isFirst => { const b = k === Infinity ? Infinity : (isFirst ? k - 1 : k); return {b, win: b !== Infinity && b * hi < myHP, safe: b !== Infinity && (b === 0 || chi + (b - 1) * hi < myHP)}; };
+  const w = winAt(first);
+  // status: anything in their picks that paralyses or sleeps you
+  const names = picks.map(z => L.fixMove(z.name));
+  const paraMv = names.filter(n => L_PARA.includes(n));
+  const paraSec = picks.filter(z => L_PARA_SEC[L.fixMove(z.name)] && z.hi > 0).map(z => [L.fixMove(z.name), L_PARA_SEC[L.fixMove(z.name)]]);
+  const staticHit = t.m[j].a === 'Static' && best && best.z.cat === 'Physical' && !L_NOCONTACT.includes(L.fixMove(best.z.name)) && !o.status;
+  const sleepMv = names.filter(n => L_SLEEP.includes(n));
+  const paraAny = (paraMv.length || paraSec.some(p => p[1] >= 0.3) || staticHit) && !o.status && x.m.ability !== 'Limber';
+  // paralysis quarters your speed: does the win only hold while you're faster?
+  const sPara = Math.floor(r.sMe / 4), flip = paraAny && first && !prioMe && sPara <= r.sFoe && !winAt(false).win;
+  const pFull = (n => 1 - Math.pow(0.75, n))(Math.max(1, k === Infinity ? 1 : k));
+  let v = !best ? 'lose' : w.win && w.safe && best.acc >= 100 && !flip && !sleepMv.length && !(paraAny && k > 1) ? 'clean'
+    : w.win ? 'win' : (k <= Math.ceil(myHP / Math.max(1, hi)) + 1 ? 'trade' : 'lose');
+  return {x, j, k, q: hi ? Math.ceil(myHP / hi) : Infinity, myHP, fHP, best, worst, boom, picks: picks.map(z => z.name), first, tie: r.sMe === r.sFoe, sMe: r.sMe, sFoe: r.sFoe,
+    prioThem, taken: w.b === Infinity ? null : w.b * hi, hpLeft: w.b === Infinity ? 0 : Math.max(0, myHP - w.b * hi), win: w.win, safe: w.safe,
+    para: {mv: paraMv, sec: paraSec, stat: staticHit, any: !!paraAny, flip, pFull}, sleep: sleepMv, v, r};
+}
+
+// the whole fight for this pool: cells, roles, ideas
+async function labAnalyse(t, pool, progress) {
+  const cells = {}, n = pool.length * t.m.length; let done = 0;
+  for (const x of pool) for (let j = 0; j < t.m.length; j++) {
+    cells[x.k + '|' + j] = labCell(x, t, j);
+    if (++done % 8 === 0) { progress && progress(done / n); await new Promise(r => setTimeout(r)); }
+  }
+  const roles = {};
+  for (const x of pool) {
+    const row = t.m.map((m, j) => cells[x.k + '|' + j]), R = [];
+    const clean = row.filter(c => c.v === 'clean'), wins = row.filter(c => c.v === 'win');
+    // worst-case sweep from their lead, carrying damage
+    let hp = row[0].myHP, sweep = 0;
+    for (const c of row) { const b = c.k === Infinity ? Infinity : (c.first ? c.k - 1 : c.k), dmg = b * (c.worst ? c.worst.hi : 0); if (b === Infinity || dmg >= hp) break; hp -= dmg; sweep++; }
+    if (sweep >= 2) R.push({kind: 'sweep', n: sweep, hp: pctOf(hp, row[0].myHP), txt: `Sweeps ${sweep} in a row from their lead, worst case (ends on ${lpct(pctOf(hp, row[0].myHP))})`});
+    if (clean.length) R.push({kind: 'answer', js: clean.map(c => c.j), txt: `Crit-safe answer to ${clean.map(c => t.m[c.j].s).join(', ')}`});
+    // safe switch-in: their likely hits do 25% max or less and nothing that statuses you
+    const sw = row.filter(c => c.worst && pctOf(c.worst.hi, c.myHP) <= 25 && pctOf(c.worst.chi, c.myHP) < 50 && !c.para.mv.length && !c.sleep.length && !c.boom);
+    if (sw.length) R.push({kind: 'pivot', js: sw.map(c => c.j), txt: `Safe switch-in vs ${sw.map(c => `${t.m[c.j].s} (max ${lpct(pctOf(c.worst.hi, c.myHP))})`).join(', ')}`});
+    const mv = meInput(x, t).moves.map(m => L.fixMove(m));
+    const setup = mv.find(m => L_SETUP[m]), heal = mv.find(m => L_HEAL.includes(m));
+    if (setup) {
+      const win = row.filter(c => c.worst && pctOf(c.worst.hi, c.myHP) <= (heal ? 45 : 22) && !c.para.mv.length && !c.sleep.length && !c.boom);
+      for (const c of win.slice(0, 2)) {
+        const b1 = labCell(x, t, c.j, L_SETUP[setup]), b2 = labCell(x, t, c.j, addB(L_SETUP[setup], L_SETUP[setup]));
+        R.push({kind: 'setup', j: c.j, mv: setup, txt: `Setup window: ${setup} on ${t.m[c.j].s} (its max is ${lpct(pctOf(c.worst.hi, c.myHP))} a turn${heal ? `, ${heal} to undo it` : ''}). At +1 it needs ${b1.k === Infinity ? '–' : b1.k} hit${b1.k === 1 ? '' : 's'} at min, at +2 ${b2.k === Infinity ? '–' : b2.k}.`,
+          gain: (c.k - b2.k)});
+      }
+    }
+    const ty = L.typesOf(meInput(x, t).species), ab = x.m.ability, it = meInput(x, t).item || '';
+    const tw = t.m.some(m => m.m.some(n => L_PARA.includes(L.fixMove(n))));
+    if (tw && (ty.includes('Ground') || ab === 'Limber' || /Lum|Cheri/.test(it))) R.push({kind: 'absorb', txt: ty.includes('Ground') ? 'Immune to Thunder Wave (Ground-type): your answer to their paralysis' : ab === 'Limber' ? "Limber: can't be paralysed" : `${it} cures the first paralysis`});
+    if (t.m.some(m => m.m.some(n => L_SLEEP.includes(L.fixMove(n)))) && (['Insomnia', 'Vital Spirit'].includes(ab) || /Lum|Chesto/.test(it))) R.push({kind: 'absorb', txt: ['Insomnia', 'Vital Spirit'].includes(ab) ? `${ab}: can't be put to sleep` : `${it} wakes it from the first sleep`});
+    if (ab === 'Intimidate') { const phys = row.filter(c => c.worst && c.worst.cat === 'Physical'); if (phys.length) R.push({kind: 'pivot', txt: `Intimidate pivot: cuts ${phys.map(c => t.m[c.j].s).join(', ')}'s physical hits by a third`}); }
+    const absorbs = {'Volt Absorb': 'Electric', 'Water Absorb': 'Water', 'Flash Fire': 'Fire', 'Levitate': 'Ground'};
+    if (absorbs[ab]) { const hit = row.filter(c => c.worst && c.worst.type === absorbs[ab]); if (hit.length) R.push({kind: 'pivot', txt: `${ab}: free switch into ${hit.map(c => `${t.m[c.j].s}'s ${shortMv(c.worst.name)}`).join(', ')}`}); }
+    const cripple = mv.filter(m => L_PARA.includes(m) || L_SLEEP.includes(m));
+    if (cripple.length) { const hard = row.filter(c => c.v !== 'clean' && !c.first); if (hard.length) R.push({kind: 'status', txt: `${cripple[0]} turns fights you'd lose on speed: try it on ${hard.slice(0, 3).map(c => t.m[c.j].s).join(', ')}`}); }
+    if (!clean.length) {
+      const rk = {clean: 0, win: 1, trade: 2, lose: 3}, mg = c => (c.k === Infinity ? 99 : c.k) - (c.q === Infinity ? 99 : c.q), b = row.slice().sort((a, c) => rk[a.v] - rk[c.v] || mg(a) - mg(c))[0];
+      if (b && b.best) R.push({kind: 'best', txt: `Best shot: ${t.m[b.j].s} (${V_TXT[b.v].toLowerCase()}: ${b.k} hit${b.k === 1 ? '' : 's'} at your min, it needs ${b.q === Infinity ? 'more than you have' : b.q} at its max)`});
+    }
+    roles[x.k] = {R, clean: clean.length, wins: wins.length};
+  }
+  return {t, pool, cells, roles, ideas: labIdeas(t, pool, cells, roles)};
+}
+
+function labIdeas(t, pool, cells, roles) {
+  const I = [], nm = j => t.m[j].s, rank = {clean: 0, win: 1, trade: 2, lose: 3};
+  const col = j => pool.map(x => cells[x.k + '|' + j]).sort((a, b) => rank[a.v] - rank[b.v] || (b.hpLeft / b.myHP) - (a.hpLeft / a.myHP));
+  // lead
+  const lead = col(0)[0];
+  if (lead) I.push({tone: lead.v === 'clean' ? 'good' : 'ok', title: `Lead ${label(lead.x.m)} into ${nm(0)}`, body: `${lead.first ? 'Moves first' : 'Moves second'}, ${shortMv(lead.best ? lead.best.z.name : '—')} needs ${lead.k === Infinity ? '—' : lead.k} hit${lead.k === 1 ? '' : 's'} at your min roll, and ${nm(0)}'s best hit does ${lead.worst ? lpct(pctOf(lead.worst.hi, lead.myHP)) : '0%'} at max${lead.worst ? ` (${lpct(pctOf(lead.worst.chi, lead.myHP))} on a crit)` : ''}.${lead.v === 'clean' ? ' Crit-safe.' : lead.safe ? '' : ' A crit could swing it, so plan a switch-out.'}`, cell: lead});
+  // each foe: best answer, or what to do when there's none
+  t.m.forEach((m, j) => {
+    const c = col(j), top = c[0];
+    if (!top) return;
+    if (top.v !== 'clean') {
+      const setups = pool.flatMap(x => roles[x.k].R.filter(r => r.kind === 'setup' && r.j === j).map(r => `${label(x.m)}: ${r.mv}`));
+      const st2 = pool.filter(x => roles[x.k].R.some(r => r.kind === 'status'));
+      I.push({tone: 'bad', title: `No crit-safe answer to ${m.s}`, body: `Closest is ${label(top.x.m)} (${top.v === 'win' ? 'wins, with crit or status risk' : top.v === 'trade' ? 'a trade' : 'loses'}). Ways round it: ${[
+        setups.length && `set up first (${setups.join(', ')})`, st2.length && `cripple it with ${st2.map(x => label(x.m)).join(' or ')}`,
+        'chip it with one mon and finish it with another (the finisher only needs your min roll on what\'s left)', 'or bait a move with a mon at low HP and switch to one that\'s immune'].filter(Boolean).join('; ')}.`, cell: top});
+    } else if (c.filter(z => z.v === 'clean').length === 1) I.push({tone: 'ok', title: `Only one clean answer to ${m.s}: ${label(top.x.m)}`, body: `Keep ${label(top.x.m)} healthy for it. ${top.first ? 'It moves first' : 'It takes a hit first'} and ends on about ${lpct(pctOf(top.hpLeft, top.myHP))} worst case.`, cell: top});
+    if (top.boom) I.push({tone: 'bad', title: `${m.s} has ${shortMv(top.boom.name)}`, body: `Max ${lpct(pctOf(top.boom.hi, top.myHP))} to ${label(top.x.m)}. Kill it before it gets a turn, or face it with a Ghost or a mon you can afford to lose.`});
+  });
+  // paralysis watch
+  const twUsers = t.m.map((m, j) => [m, j]).filter(([m]) => m.m.some(n => L_PARA.includes(L.fixMove(n))));
+  if (twUsers.length) {
+    const fix = pool.filter(x => roles[x.k].R.some(r => r.kind === 'absorb' && /paral|Thunder Wave/.test(r.txt)));
+    I.push({tone: 'bad', title: `Paralysis: ${twUsers.map(([m]) => m.s).join(', ')} carr${twUsers.length > 1 ? 'y' : 'ies'} ${[...new Set(twUsers.flatMap(([m]) => m.m.filter(n => L_PARA.includes(L.fixMove(n)))))].join('/')}`,
+      body: `Paralysis chains: your speed drops to a quarter and you lose 25% of turns (58% chance of at least one full para over 3 turns, 76% over 5). Anything that only wins because it's faster stops working. ${fix.length ? `Your fix: ${fix.map(x => label(x.m)).join(', ')}.` : 'You have no Ground-type, Limber or Lum/Cheri Berry in this pool: kill the Thunder Wave users first, or give someone a Cheri Berry.'}`});
+  }
+  // hidden gems: mons that aren't sweepers but still have a job
+  for (const x of pool) {
+    const ro = roles[x.k]; if (ro.R.some(r => r.kind === 'sweep')) continue;
+    const job = ro.R.find(r => r.kind === 'answer' || r.kind === 'setup' || r.kind === 'pivot' || r.kind === 'absorb');
+    if (job) I.push({tone: 'gem', title: `Don't overlook ${label(x.m)}`, body: job.txt + '.'});
+  }
+  return I;
+}
+
+// ---------- UI ----------
+function renderLab() {
+  const el = $('#v-lab'); if (!el) return;
+  if (!st.save && !alive().length) { el.innerHTML = `<div class="card"><b>Lab</b><p class="mut">Load your save to theorycraft boss fights with your own mons.</p><button class="btn pri" data-act="load">Load .sav</button></div>`; return; }
+  const t = labBoss(), s = labStore(), sub = s.sub || 'grid', pool = labPool(t);
+  const bosses = labBosses(), here = st.ti, pk = new Set(pool.map(x => x.k));
+  // boss strip: swipe or use the arrows; next boss tagged, beaten ones faded
+  const list = bosses.includes(here) ? bosses : [here].concat(bosses), nextI = labNextBoss();
+  const ace = x => x.m.reduce((a, b) => (b.l > a.l ? b : a), x.m[0]);
+  const f = fieldOf(t), cap = leaderCap(t), ti = TIDX[t.n];
+  let h = `<div class="card labhd"><div class="bossbar"><button class="bnav" data-bossstep="-1" aria-label="Previous boss">‹</button><div class="bosses" id="bossScroll">${list.map(i => {
+      const b = D.trainers[i], sn = bossName(b);
+      return `<button class="bossc ${i === ti ? 'on' : ''} ${beaten(b.n) ? 'done' : ''}" data-boss="${i}">${i === nextI ? '<em>Next</em>' : beaten(b.n) ? '<em>Beaten</em>' : ''}${spr(ace(b).s, 46)}<b>${esc(sn.n)}</b><small>${esc(i === here && !bosses.includes(here) ? 'This fight' : sn.sub)}</small></button>`;
+    }).join('')}</div><button class="bnav" data-bossstep="1" aria-label="Next boss">›</button></div>
+    <div class="bossinfo"><h3>${esc(t.n)}</h3><span class="mut">${esc(t.a || '')}</span>
+      <div class="bossteam">${t.m.map(m => `<span>${spr(m.s, 40)}Lv${m.l}</span>`).join('')}</div>
+      <div class="bchips">${cap ? `<span>Cap Lv${cap}</span>` : ''}${f.weather ? `<span>${esc(f.weather)}</span>` : ''}${f.doubles || t.d ? '<span>Doubles</span>' : ''}${t.ai & 2 ? '<span>Sees kills</span>' : '<span>Random AI</span>'}${t.ai & 8 ? '<span>Setup turn 1</span>' : ''}${t.ai & 16 ? '<span>Risky</span>' : ''}${beaten(t.n) ? '<span>Beaten</span>' : ''}</div></div>
+    <details class="labmons" ${s.monsOpen ? 'open' : ''}><summary data-labmons><span class="f">Your mons (${pool.length})</span>${pool.slice(0, 8).map(x => spr(x.m.species, 28)).join('')}${pool.length > 8 ? `<span class="mut sm">+${pool.length - 8}</span>` : ''}<em>Change</em></summary>
+    <div class="labpool" style="margin-top:8px">${alive().map(x => `<button class="lpm ${pk.has(x.k) ? 'on' : ''}" data-labk="${x.k}">${spr(x.m.species, 26)}<span>${esc(label(x.m))}</span></button>`).join('')}</div>
+    <div class="row wrap" style="margin-top:6px"><button class="btn sm" data-labset="party">Party</button><button class="btn sm" data-labset="all">Whole box</button></div></details></div>
+    <div class="seg labsub">${[['grid', 'Matchups'], ['mons', 'Your mons'], ['ideas', 'Ideas'], ['finder', 'Plan finder'], ['learn', 'Learn']].map(([k, n]) => `<button class="${sub === k ? 'on' : ''}" data-labsub="${k}">${n}</button>`).join('')}</div>
+    <div id="labBody"></div>`;
+  el.innerHTML = h;
+  const sc = $('#bossScroll'), on = sc && sc.querySelector('.bossc.on'); if (on) sc.scrollLeft = on.offsetLeft - (sc.clientWidth - on.offsetWidth) / 2;
+  drawLabBody(t, pool, sub);
+}
+function labSig(t, pool) { return t.n + '|' + pool.map(x => x.k + ':' + meInput(x, t).level + ':' + meInput(x, t).moves.join(',') + ':' + (meInput(x, t).item || '')).join(';'); }
+async function drawLabBody(t, pool, sub) {
+  const box = $('#labBody'); if (!box) return;
+  if (sub === 'finder') { box.innerHTML = `<div data-tix="${TIDX[t.n]}">${solverCard(t)}</div>`; return; }
+  const sig = labSig(t, pool);
+  if (!mem.lab || mem.lab.sig !== sig) {
+    if (mem.labBusy === sig) return;
+    mem.labBusy = sig; box.innerHTML = `<div class="card"><p class="mut">Working out ${pool.length * t.m.length} matchups…</p><div class="solprog"><i id="labProg" style="width:0%"></i></div></div>`;
+    const A = await labAnalyse(t, pool, p => { const b = $('#labProg'); if (b) b.style.width = Math.round(100 * p) + '%'; });
+    mem.labBusy = null; mem.lab = {sig, A};
+    if (st.tab !== 'lab' || labBoss() !== t) return;
+  }
+  const A = mem.lab.A;
+  box.innerHTML = sub === 'grid' ? labGrid(A) : sub === 'mons' ? labMons(A) : sub === 'ideas' ? labIdeasHtml(A) : labLearn(A);
+}
+const V_TXT = {clean: 'Crit-safe win', win: 'Wins, some risk', trade: 'Trade', lose: 'Loses'};
+function labGrid(A) {
+  const {t, pool, cells} = A;
+  let h = `<div class="card"><p class="sm mut" style="margin:0 0 8px">Each square: <b>your hits to KO at your min roll</b> / <b>their hits to KO you at their max</b>. ▲ you move first. Tap a square for the numbers.</p>
+    <div class="lgrid" style="grid-template-columns:76px repeat(${t.m.length},minmax(0,1fr))"><span></span>${t.m.map((m, j) => `<span class="lgh">${spr(m.s, 34)}<small>${esc(m.s)}</small></span>`).join('')}`;
+  for (const x of pool) {
+    h += `<span class="lgr">${spr(x.m.species, 30)}<small>${esc(label(x.m))}</small></span>`;
+    t.m.forEach((m, j) => { const c = cells[x.k + '|' + j]; h += `<button class="lc v-${c.v}" data-labc="${x.k}|${j}"><b>${c.k === Infinity ? '–' : c.k}/${c.q === Infinity ? '∞' : c.q}</b><i>${c.first ? '▲' : ''}${c.para.any ? ' P' : ''}${c.sleep.length ? ' S' : ''}</i></button>`; });
+  }
+  h += `</div><div class="lleg"><span class="v-clean">Crit-safe win</span><span class="v-win">Wins, some risk</span><span class="v-trade">Trade</span><span class="v-lose">Loses</span><span class="mut">P paralysis risk · S sleep risk</span></div></div>`;
+  return h;
+}
+function labCellPop(A, key) {
+  const c = A.cells[key]; if (!c) return;
+  const t = A.t, m = t.m[c.j], nm = label(c.x.m);
+  const b = c.best, w = c.worst;
+  const lines = [];
+  lines.push(`<p><b>Speed:</b> ${c.sMe} vs ${c.sFoe}. ${c.prioThem ? 'They have priority, so they hit first.' : c.first ? `${esc(nm)} moves first.` : c.tie ? 'Speed tie: count it as moving second.' : `${esc(m.s)} moves first.`}</p>`);
+  lines.push(b ? `<p><b>Your best:</b> ${esc(shortMv(b.z.name))} ${b.z.lo}–${b.z.hi} HP (${lpct(pctOf(b.z.lo, c.fHP))}–${lpct(pctOf(b.z.hi, c.fHP))}). At your <b>min roll</b> that's ${c.k} hit${c.k === 1 ? '' : 's'}.${b.acc < 100 ? ` ${b.acc}% accurate: ${lpct(100 * (1 - Math.pow(b.acc / 100, c.k)))} chance of a miss somewhere.` : ''}</p>` : `<p><b>You can't damage it</b> with this moveset.</p>`);
+  lines.push(w ? `<p><b>Their worst:</b> ${esc(shortMv(w.name))} max ${w.hi} HP (${lpct(pctOf(w.hi, c.myHP))}), crit ${w.chi} (${lpct(pctOf(w.chi, c.myHP))}). At <b>max roll</b> it needs ${c.q} hit${c.q === 1 ? '' : 's'}.</p>` : `<p><b>None of its likely moves damage you.</b></p>`);
+  lines.push(`<p><b>The AI picks from:</b> ${c.picks.map(n => esc(shortMv(n))).join(', ') || '–'}</p>`);
+  if (c.taken != null) lines.push(`<p><b>Worst case:</b> you take ${c.taken} (${lpct(pctOf(c.taken, c.myHP))}) before it goes down, ending on ${lpct(pctOf(c.hpLeft, c.myHP))}. ${c.safe ? 'A crit along the way still doesn\'t kill you.' : '<b>A crit along the way could kill you.</b>'}</p>`);
+  if (c.para.any) lines.push(`<p class="warn"><b>Paralysis:</b> ${[c.para.mv.length && c.para.mv.join('/'), ...c.para.sec.filter(p => p[1] >= 0.1).map(p => `${p[0]} ${Math.round(100 * p[1])}%`), c.para.stat && 'Static on contact (30%)'].filter(Boolean).join(', ')}. Paralysed you're at ${Math.floor(c.sMe / 4)} speed and lose 25% of turns (${lpct(100 * c.para.pFull)} chance of at least one full para over ${Math.max(1, c.k === Infinity ? 1 : c.k)} turn${c.k === 1 ? '' : 's'}).${c.para.flip ? ' <b>This win only works while you\'re faster: paralysis flips it.</b>' : ''}</p>`);
+  if (c.sleep.length) lines.push(`<p class="warn"><b>Sleep:</b> ${c.sleep.join('/')} can put you out for 2–5 turns.</p>`);
+  if (c.boom) lines.push(`<p class="warn"><b>${esc(shortMv(c.boom.name))}:</b> max ${lpct(pctOf(c.boom.hi, c.myHP))}.</p>`);
+  openSheet(`${nm} vs ${m.s}`, `<div class="lpop"><div class="solsum ${c.v === 'clean' ? 'good' : c.v === 'win' ? 'ok' : 'bad'}"><b>${V_TXT[c.v]}</b></div>${lines.join('')}
+    <div class="row wrap"><button class="btn sm pri" data-labcalc="${key}">Open in calc</button></div></div>`);
+}
+function labMons(A) {
+  const {t, pool, roles} = A;
+  const sorted = pool.slice().sort((a, b) => (roles[b.k].clean * 2 + roles[b.k].wins) - (roles[a.k].clean * 2 + roles[a.k].wins));
+  return sorted.map(x => {
+    const ro = roles[x.k], row = t.m.map((m, j) => A.cells[x.k + '|' + j]);
+    return `<div class="card lmon"><div class="lmh">${spr(x.m.species, 44)}<div><b>${esc(label(x.m))}</b> <span class="mut">Lv${meInput(x, t).level}</span><div class="lmr">${row.map(c => `<span class="lc v-${c.v}" title="${esc(t.m[c.j].s)}">${spr(t.m[c.j].s, 22)}</span>`).join('')}</div></div></div>
+      ${ro.R.some(r => r.kind !== 'best') || ro.R.length ? `<ul class="lroles">${ro.R.map(r => `<li class="r-${r.kind}">${esc(r.txt)}</li>`).join('')}</ul>` : `<p class="mut sm">No clear job in this fight with its current moves. Check its Heart Scale moves, or use it as a pivot after a KO.</p>`}</div>`;
+  }).join('');
+}
+function labIdeasHtml(A) {
+  if (!A.ideas.length) return `<div class="card"><p class="mut">Nothing stands out. Try more mons, or the Plan finder.</p></div>`;
+  return A.ideas.map(i => `<div class="card lidea t-${i.tone}"><b>${esc(i.title)}</b><p>${esc(i.body)}</p>${i.cell ? `<button class="btn sm" data-labc="${i.cell.x.k}|${i.cell.j}">See the numbers</button>` : ''}</div>`).join('')
+    + `<div class="card"><p class="sm mut" style="margin:0">These come from worst-case 1v1 numbers. The Plan finder plays the whole fight out, switches and AI included.</p><button class="btn sm" data-labsub="finder">Open the Plan finder</button></div>`;
+}
+function labLearn(A) {
+  const {t, cells, pool} = A;
+  const tw = t.m.filter(m => m.m.some(n => L_PARA.includes(L.fixMove(n)))), crit = n => lpct(100 * (1 - Math.pow(15 / 16, n)));
+  const flags = AI_FLAG_TXT.filter(([b]) => t.ai & b).map(([, s]) => s);
+  const L2 = [
+    ['Plan on min vs max', `Damage rolls run from 85% to 100%. A 2HKO on your best roll can be a 3HKO on your worst, so everything in the Lab uses your minimum and their maximum. If it works there, it works every time.`],
+    ['Crits', `Each hit has a 1 in 16 crit chance (high-crit moves 1 in 8). A crit does double damage and ignores your Defense boosts and their Attack drops. Over 2 of their hits that's ${crit(2)} for at least one, over 4 it's ${crit(4)}, over 6 it's ${crit(6)}. Fewer turns in front of them is the best crit protection.`],
+    [`How ${t.n.replace(/^Leader /, '')}'s AI picks`, `${flags.length ? flags.join('. ') + '.' : 'Picks randomly from moves that work.'} ${t.ai & 2 ? 'Because a kill it can see gets +4, you can choose which move it clicks.' : ''}`],
+    ['Switching costs a hit', `When you switch, the incoming mon takes the move the AI picked against the mon leaving. Switch into a mon that resists or is immune to that move, and the switch is close to free.`],
+    ['Baiting the AI', `Leave a mon at an HP where only one of their moves kills it. The AI sees the kill and clicks it, so switch to a mon that's immune (Ground vs Electric, Ghost vs Normal and Fighting, Flying or Levitate vs Ground, Flash Fire, Volt and Water Absorb).`],
+    ['Setup windows', `A Growth or Swords Dance turn is only free if their max hit times the turns you spend is less than your HP, and they can't status you. The "Your mons" tab marks each window and how many hits you'd need after +1 and +2.`],
+    ['Speed', `Speed ties are 50/50, so count them as moving second. Quick Claw gives a 20% chance to go first. Paralysis cuts speed to a quarter. Priority moves (Quick Attack, Mach Punch, Extreme Speed, Fake Out) go first whatever the speed.`],
+    ['When to sacrifice', `A planned sacrifice gets you a free switch into their next mon and you choose who goes. A 15% crit roll you didn't plan for chooses for you. If no line is safe, losing your least useful mon on purpose often beats risking your best one.`],
+  ];
+  if (tw.length) L2.splice(1, 0, ['Paralysis chains', `${tw.map(m => m.s).join(', ')} can paralyse you. Paralysed, you lose 25% of turns and your speed drops to a quarter, so one Thunder Wave can turn a clean sweep into a chain of lost turns: ${lpct(100 * (1 - Math.pow(0.75, 3)))} chance of at least one full para over 3 turns. Ground-types and Limber can't be Thunder Waved, a mon that already has a status can't be paralysed, and Lum or Cheri cures it once.`]);
+  // test yourself: a random matchup from this fight
+  const keys = Object.keys(cells), qk = mem.labQ && cells[mem.labQ] ? mem.labQ : (mem.labQ = keys[Math.floor(Math.random() * keys.length)]);
+  const q = cells[qk], sc = labStore().score || {right: 0, total: 0};
+  return `<div class="card lquiz"><b>Test yourself</b><span class="mut sm"> ${sc.right}/${sc.total} right so far</span>
+      <p>${esc(label(q.x.m))} vs ${esc(t.m[q.j].s)}, 1v1 from full HP. What happens, worst case?</p>
+      <div class="lqa">${['clean', 'win', 'trade', 'lose'].map(v => `<button class="btn sm" data-labq="${v}">${V_TXT[v]}</button>`).join('')}</div><div id="labQA"></div></div>`
+    + L2.map(([h, b]) => `<details class="card llearn"><summary><b>${esc(h)}</b></summary><p>${esc(b)}</p></details>`).join('')
+    + (((st.plans[t.n] || {}).steps || []).length ? `<div class="card"><p class="sm" style="margin:0 0 8px">Grade your own plan for this fight, move by move.</p><button class="btn sm pri" data-act="rateplan" data-tix="${TIDX[t.n]}">Rate my plan</button></div>` : '');
+}
+function labClick(tg) {
+  const s = labStore(), t = labBoss();
+  if (tg.closest('[data-labmons]')) { s.monsOpen = !tg.closest('details').open; labSave(s); return false; }
+  const bc = tg.closest('[data-boss]');
+  if (bc) { s.ti = +bc.dataset.boss; labSave(s); mem.labQ = null; renderLab(); return true; }
+  const bst = tg.closest('[data-bossstep]');
+  if (bst) { const here = st.ti, bl = labBosses(), list = bl.includes(here) ? bl : [here].concat(bl), i = list.indexOf(TIDX[t.n]); const ni = list[Math.max(0, Math.min(list.length - 1, i + +bst.dataset.bossstep))];
+    if (ni != null) { s.ti = ni; labSave(s); mem.labQ = null; renderLab(); } return true; }
+  const k = tg.closest('[data-labk]');
+  if (k) { const pool = labPool(t).map(x => x.k), i = pool.indexOf(k.dataset.labk); if (i >= 0) pool.splice(i, 1); else pool.push(k.dataset.labk); s.pool = Object.assign(s.pool || {}, {[t.n]: pool}); labSave(s); renderLab(); return true; }
+  const set = tg.closest('[data-labset]');
+  if (set) { s.pool = Object.assign(s.pool || {}, {[t.n]: (set.dataset.labset === 'all' ? alive() : alive().filter(x => x.party)).map(x => x.k)}); labSave(s); renderLab(); return true; }
+  const sb = tg.closest('[data-labsub]');
+  if (sb) { s.sub = sb.dataset.labsub; labSave(s); renderLab(); window.scrollTo({top: 0}); return true; }
+  const c = tg.closest('[data-labc]');
+  if (c && mem.lab) { labCellPop(mem.lab.A, c.dataset.labc); return true; }
+  const lc = tg.closest('[data-labcalc]');
+  if (lc) { const v = lc.dataset.labcalc, i = v.lastIndexOf('|'); openCalc(+v.slice(i + 1), v.slice(0, i), t); return true; }
+  const qa = tg.closest('[data-labq]');
+  if (qa && mem.lab) {
+    const q = mem.lab.A.cells[mem.labQ]; if (!q) return true;
+    const ok = qa.dataset.labq === q.v, sc = s.score || {right: 0, total: 0}; sc.total++; if (ok) sc.right++; s.score = sc; labSave(s);
+    const b = q.best, w = q.worst;
+    $('#labQA').innerHTML = `<div class="solsum ${ok ? 'good' : 'bad'}"><b>${ok ? 'Right' : 'Not quite'}: ${V_TXT[q.v]}</b><span>${b ? `${esc(shortMv(b.z.name))} needs ${q.k} at your min` : "You can't damage it"}; ${w ? `${esc(shortMv(w.name))} needs ${q.q} at their max (crit ${lpct(pctOf(w.chi, q.myHP))})` : 'it can\'t hurt you'}; ${q.first ? 'you move first' : 'it moves first'}${q.para.flip ? '; paralysis flips it' : ''}.</span></div>
+      <button class="btn sm" data-labnext>Next one</button>`;
+    $$('.lqa button').forEach(x => x.disabled = true); return true;
+  }
+  if (tg.closest('[data-labnext]')) { mem.labQ = null; renderLab(); return true; }
   return false;
 }
 // ================= team tab
@@ -3677,7 +3979,7 @@ function drawSyncCard() {
   if (!Gist.available()) { el.innerHTML = `<b>Sync</b><p class="sm mut" style="margin:6px 0 0">Saved on this device.</p>`; return; }
   if (!Gist.on()) {
     el.innerHTML = `<b>Sync your iPhone and iPad</b>
-      <ol class="sm steps2"><li>Open <a href="https://github.com/settings/tokens/new?scopes=gist&description=Nuztaculus" target="_blank" rel="noopener">this GitHub page</a> (it opens with the right box ticked). Set Expiration to <b>No expiration</b>, then tap <b>Generate token</b> at the bottom.</li><li>Copy the token (starts with ghp_) and paste it below.</li><li>Do the same on your other device. You can paste the same token there.</li></ol>
+      <ol class="sm steps2"><li>Open <a href="https://github.com/settings/tokens/new?scopes=gist&description=EK%20Pocket" target="_blank" rel="noopener">this GitHub page</a> (it opens with the right box ticked). Set Expiration to <b>No expiration</b>, then tap <b>Generate token</b> at the bottom.</li><li>Copy the token (starts with ghp_) and paste it below.</li><li>Do the same on your other device. You can paste the same token there.</li></ol>
       <div class="row"><input type="password" id="gtok" placeholder="ghp_…" autocomplete="off" autocapitalize="off" autocorrect="off"><button class="btn pri" data-act="gconnect">Connect</button></div>
       ${Gist.err ? `<p class="sm" style="color:var(--red)">${esc(Gist.err)}</p>` : ''}
       <p class="sm mut">The token only lets the app read and write your private gists. Everything stays on your devices as well.</p>`;
@@ -3687,7 +3989,7 @@ function drawSyncCard() {
     <button class="btn sm" style="margin-top:10px" data-act="gdisc">Disconnect this device</button>`;
 }
 // ================= tabs, save loading, events, start-up
-const RENDER = {battle: () => renderQuick(), plans: () => renderPlans(), team: () => renderTeam(), dex: () => renderDex(), run: () => renderRun()};
+const RENDER = {battle: () => renderQuick(), plans: () => renderPlans(), lab: () => renderLab(), team: () => renderTeam(), dex: () => renderDex(), run: () => renderRun()};
 function setTab(t, fromUser) {
   if (t === 'guides') t = 'run';
   if (!RENDER[t]) t = 'battle';
@@ -3695,6 +3997,7 @@ function setTab(t, fromUser) {
   if (fromUser && st.tab !== t) { st.tab = t; saveLocal(); } else st.tab = t;
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + t));
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  const lb = $('#labBtn'); if (lb) lb.classList.toggle('on', t === 'lab');
   RENDER[t]();
 }
 function rerender() {
@@ -3758,6 +4061,8 @@ function bind() {
   $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { setTab(b.dataset.tab, true); window.scrollTo({top: 0}); } });
   $('#saveBtn').addEventListener('click', () => $('#savInput').click());
   $('#setBtn').addEventListener('click', openSettings);
+  // the Lab lives behind the flask button at the top; tap it again to go back to where you were
+  $('#labBtn').addEventListener('click', () => { if (st.tab === 'lab') setTab(mem.preLab || 'battle', true); else { mem.preLab = st.tab; setTab('lab', true); } window.scrollTo({top: 0}); });
   $('#savInput').addEventListener('change', e => { const f = e.target.files[0]; if (f) loadSav(f); e.target.value = ''; });
   document.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
@@ -3778,7 +4083,11 @@ function bind() {
     if (tg.closest('[data-peekx]')) { if (Date.now() - (mem.peekAt || 0) > 350) closePeek(); return; }
     if (learnClick(e)) return;
     // plan finder (solver) controls, on the Plans tab and in its popups
-    if (tg.closest('#solvSlot, .spop, [data-act="rateplan"]') && solverClick(tg, D.trainers[st.ti])) return;
+    if (tg.closest('#solvSlot, .spop, [data-act="rateplan"]')) {
+      const tx = tg.closest('[data-tix]'), tt = tx ? D.trainers[+tx.dataset.tix] : (tg.closest('.spop') || tg.closest('#v-lab')) && mem.solveT ? mem.solveT : D.trainers[st.ti];
+      if (solverClick(tg, tt)) return;
+    }
+    if (tg.closest('#v-lab, .lpop') && labClick(tg)) return;
     // a battle-plan step: tap for its full detail in a popup
     const sx = tg.closest('[data-sx]');
     if (sx && !tg.closest('button:not([data-sx]), input, select')) { stepPop(+sx.dataset.sx); return; }
@@ -4024,7 +4333,7 @@ function onAct(act, a) {
       } else throw 0;
       st.upd = Date.now(); st.saveUpd = Date.now(); writeLocalNow(); Sync.mark('state'); Sync.mark('save'); for (const n of Object.keys(st.plans)) Sync.mark('plan', n); Gist.changed();
       rerender(); toast('Backup restored');
-    } catch (err) { toast("That doesn't look like a Nuztaculus backup"); }
+    } catch (err) { toast("That doesn't look like an EK Pocket backup"); }
   }
 }
 
