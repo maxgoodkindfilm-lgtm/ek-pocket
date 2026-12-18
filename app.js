@@ -246,7 +246,7 @@
     return best.idx >= 0 ? {idx: best.idx, phase: 2, move: best.move} : null;
   }
 
-  root.EKLogic = {NOTE, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower};
+  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower};
   if (typeof module !== 'undefined') module.exports = root.EKLogic;
 })(typeof window !== 'undefined' ? window : globalThis);
 // Browser port of eksav.py (+ badge read from eksav_edit.py). parseSave(ArrayBuffer, T) -> {trainer, save_index, badges, party, boxes}
@@ -465,24 +465,33 @@ function touchRun() { st.run.upd = Date.now(); touchState(); }
 function touchSave() { st.saveUpd = Date.now(); saveLocal(); Sync.mark('save'); Gist.changed(); }
 function touchPlan(n) { saveLocal(); Sync.mark('plan', n); Gist.changed(); }
 
+// light / dark / follow the phone: kept on this device only
+const MODE_KEY = 'ekpocket.mode';
+function getMode() { try { return localStorage.getItem(MODE_KEY) || 'auto'; } catch (e) { return 'auto'; } }
+function applyMode(m = getMode()) {
+  const r = document.documentElement;
+  if (m === 'light' || m === 'dark') r.dataset.theme = m; else delete r.dataset.theme;
+  const mt = document.querySelector('meta[name="theme-color"]'); if (mt) requestAnimationFrame(() => mt.setAttribute('content', getComputedStyle(r).getPropertyValue('--em2').trim() || '#08372a'));
+}
+applyMode();
 const SYNC_TXT = {loading: 'Loading', saving: 'Saving', synced: 'Saved', local: 'On device', offline: 'Offline', error: 'Not saved', syncing: 'Syncing', setup: 'Set up sync', pending: 'Saved'};
 function setSync(s) {
   Sync.status = s;
-  const b = $('#syncBtn'); if (!b) return;
   const shown = s === 'local' && !localOK ? 'error' : s;
-  b.className = 'pill sync s-' + shown; $('#syncLbl').textContent = shown === 'synced' && typeof Gist !== 'undefined' && Gist.on() ? 'Synced' : SYNC_TXT[shown] || '';
+  const b = $('#setBtn'); if (b) b.classList.toggle('warn', shown === 'error' || shown === 'offline');
+  const el = $('#setSync'); if (el) el.innerHTML = syncLine();
 }
-function syncHelp() {
-  if (Gist.on()) { Gist.syncNow(true); return; }
-  const s = Sync.status;
-  const m = s === 'synced' ? 'Everything is saved on this device and backed up to your Claude account.'
-    : s === 'saving' ? 'Saving your latest change…'
-    : s === 'loading' ? 'Fetching your saved progress from your Claude account. Your changes are kept on this device meanwhile.'
+// what the saving status means, for the Settings sheet
+function syncLine() {
+  const s = Sync.status === 'local' && !localOK ? 'error' : Sync.status;
+  const on = typeof Gist !== 'undefined' && Gist.on();
+  const m = s === 'synced' ? (on ? 'Synced through GitHub.' : 'Saved on this device and backed up to your Claude account.')
+    : s === 'saving' || s === 'syncing' ? 'Saving your latest change…'
+    : s === 'loading' ? 'Fetching your saved progress. Your changes are kept on this device meanwhile.'
     : s === 'offline' ? "No connection. Changes are saved on this device and will back up when you're online."
-    : s === 'error' ? 'Your changes could not be saved here. Use Run → Copy backup to keep them.'
-    : 'Saved on this device. To sync your iPhone and iPad, set up GitHub sync on the Run tab.';
-  toast(m);
-  if (!Sync.refs && Gist.available()) { setTab('run', true); setTimeout(() => { const el = $('#syncCard'); if (el) el.scrollIntoView({block: 'start'}); }, 50); }
+    : s === 'error' ? 'Your changes could not be saved here. Copy a backup below to keep them.'
+    : 'Saved on this device.';
+  return `<b class="s-${esc(s || 'local')}"><i class="sdot"></i> ${esc(on && s === 'synced' ? 'Synced' : SYNC_TXT[s] || 'On device')}</b><span class="sm mut"> ${esc(m)}</span>`;
 }
 
 // ---- Claude account copy (only inside the Claude app, where window.claude exists)
@@ -726,13 +735,13 @@ const Gist = {
       setSync('synced');
       if (manual) toast(localChanged ? 'Synced: pulled changes from your other device.' : 'Synced. Your other device gets these changes next time it syncs.');
     } catch (e) {
-      this.err = e.status === 401 ? 'Your GitHub token stopped working. Reconnect sync on the Run tab.' : e.status === 404 ? 'The sync gist was deleted. Reconnect sync on the Run tab.' : 'Sync failed. It will try again shortly.';
+      this.err = e.status === 401 ? 'Your GitHub token stopped working. Reconnect sync in Settings (gear, top right).' : e.status === 404 ? 'The sync gist was deleted. Reconnect sync in Settings (gear, top right).' : 'Sync failed. It will try again shortly.';
       setSync(e.status ? 'error' : 'offline');
       if (manual) toast(this.err);
     }
     this.busy = false;
     if (this.again) { this.again = false; setTimeout(() => this.syncNow(), 500); }
-    if ($('#syncCard') && st.tab === 'run') drawSyncCard();
+    if ($('#syncCard')) drawSyncCard();
   },
   changed() { if (!this.on()) return; this.pend = true; if (!this.busy && navigator.onLine !== false) setSync('pending'); clearTimeout(this.dt); this.dt = setTimeout(() => this.syncNow(), 20000); },
   flushSoon() { if (this.on() && this.pend) this.syncNow(); },
@@ -1751,6 +1760,7 @@ function renderPlans() {
   h += trainerHead(t, false);
   if (plan) h += planCard(t, plan);
   else h += `<button class="planbtn" data-act="plan">＋ Plan this fight</button>`;
+  h += solverCard(t);
   const gv = st.foeView !== 'detail';
   // one "vs" picker instead of the Party/Box strip: the team calcs below are worked out against this mon
   h += `<div class="pdesk"><div class="fhd"><b class="pdh">Their team</b><div class="fvt" role="group" aria-label="Team view"><button class="${gv ? 'on' : ''}" data-fv="glance">Glance</button><button class="${gv ? '' : 'on'}" data-fv="detail">Details</button></div></div>
@@ -1988,10 +1998,10 @@ function planCard(t, p) {
   const all = plansOf(t.n), act = all.find(x => x.active) || {};
   if (st.planMin[t.n]) return `<button class="card plan pmin" data-planmin="${esc(t.n)}"><b>Battle plan</b><span class="mut grow">${all.length > 1 ? `${esc(planName(t.n, act))} of ${all.length} · ` : ''}${steps.length} step${steps.length === 1 ? '' : 's'}</span><span class="chev">▸</span></button>`;
   const sim = simPlan(t, steps);
-  return `<div class="card plan"><div class="hd"><b>Battle plan</b><span class="grow"></span><button class="ib" data-planadd aria-label="Start another plan for this fight">＋</button><button class="btn sm" data-act="plan">Edit</button><button class="ib" data-planmin="${esc(t.n)}" aria-label="Minimise plan">▾</button></div>
+  return `<div class="card plan"><div class="hd"><b>Battle plan</b><span class="grow"></span><button class="ib" data-planadd aria-label="Start another plan for this fight">＋</button>${steps.length ? '<button class="btn sm" data-act="rateplan">Rate it</button>' : ''}<button class="btn sm" data-act="plan">Edit</button><button class="ib" data-planmin="${esc(t.n)}" aria-label="Minimise plan">▾</button></div>
     ${all.length > 1 ? `<div class="ptabs">${all.map(x => `<button class="${x.active ? 'on' : ''}" data-plansw="${x.pid || 1}">${esc(planName(t.n, x))}</button>`).join('')}</div>` : ''}
     ${planMonsRow(t, p, sim, false)}${steps.length ? capNote(sim.cap) : ''}
-    ${steps.length ? `<ol class="steps">${steps.map((s, i) => s.kind ? `<li class="sxw" data-sx="${(p.steps || []).indexOf(s)}"><div class="skb">${stepBody(t, s, sim[i])}</div></li>` : `<li><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
+    ${steps.length ? `<ol class="steps" data-drag="${esc(t.n)}">${steps.map((s, i) => s.kind ? `<li class="sxw" data-sx="${(p.steps || []).indexOf(s)}" data-dragi="${(p.steps || []).indexOf(s)}"><div class="skb">${stepBody(t, s, sim[i])}</div></li>` : `<li data-dragi="${(p.steps || []).indexOf(s)}"><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
     ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ''}</div>`;
 }
 
@@ -2017,7 +2027,8 @@ function drawCalc(resultsOnly) {
   const b = bat(t), ms = b.me[x.k] || {}, fs = b.foe[c.j] || {}, ff = b.f;
   // opened from a plan step: use the level the plan has this mon at by then (gym leader exp)
   if (c.lvAt && (c.lvAt.k !== x.k || c.lvAt.j !== c.j)) c.lvAt = null;
-  const meO = meInput(x, t, c.lvAt ? {level: c.lvAt.lv} : {});
+  const meO = meInput(x, t, c.lvAt && c.lvAt.lv ? {level: c.lvAt.lv} : {});
+  const pd = planDrops(t, x, c.j, c.lvAt); if (pd) meO.boosts = addB(meO.boosts, pd.b);
   const meMax = L.mkMon(Object.assign({}, meO, {curHP: undefined})).maxHP();
   const meHP = Math.min(meMax, meO.curHP != null ? meO.curHP : meMax);
   const foeMax = L.mkMon(foeInput(foeSet)).maxHP();
@@ -2050,12 +2061,12 @@ function drawCalc(resultsOnly) {
     nxl = nx && !dd.has(nx.idx) && nx.idx !== c.j ? `<button class="nxc" data-gofoe="${nx.idx}"><span class="mut">If you KO ${esc(foeSet.s)} →</span>${spr(t.m[nx.idx].s, 28)}<b>${esc(t.m[nx.idx].s)}</b><span class="mut">comes in${nx.move ? ` for its ${esc(nx.move)}` : ''}</span><span class="go">›</span></button>`
       : `<div class="nxc"><span class="mut">${left ? `If you KO ${esc(foeSet.s)} → ${left} left` : `${esc(foeSet.s)} is their last mon`}</span></div>`;
   }
-  const results = `<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>${nxl}
+  const results = `${pd ? `<p class="pdrop"><b>${esc(label(x.m))}: ${fmtB(pd.b)}</b> <span>from ${esc(pd.why.join(', '))}. In these numbers until it switches out.</span></p>` : ''}<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>${nxl}
     <div class="rh">You → ${esc(foeSet.s)}</div><div class="res c">${rows(r.mine, true)}</div>
     <div class="rh">${esc(foeSet.s)} → you <span class="lg"><b class="kr">kills</b> <b class="ky">crit kills</b></span></div><div class="res c">${rows(r.theirs, false)}</div>`;
   if (resultsOnly) { $('#cres').innerHTML = results; drawCalcPlan(); return; }
   const lv = meO.level, cap = leaderCap(t);
-  const lvNote = c.lvAt ? `plan level at this step` : cap && lv === cap ? `cap · 1 exp from ${cap + 1}` : lv !== x.m.level ? `save Lv ${x.m.level}` : '';
+  const lvNote = c.lvAt && c.lvAt.lv ? `plan level at this step` : cap && lv === cap ? `cap · 1 exp from ${cap + 1}` : lv !== x.m.level ? `save Lv ${x.m.level}` : '';
 
   const meSt = ms.st != null ? ms.st : (x.m.status || '');
   const stat = (side, cur) => `<div class="seg" data-st="${side}">${['', 'par', 'brn', 'psn', 'tox', 'slp'].map(s => `<button class="${s === cur ? 'on' : ''}" data-v="${s}">${s ? s.toUpperCase() : 'OK'}</button>`).join('')}</div>`;
@@ -2116,7 +2127,7 @@ function calcEvents(e) {
     e.preventDefault();
     const x = calcMe();
     addStep(t, {kind: 'foe', foe: c.j, me: label(x.m), mk: x.k, mv: af.dataset.addfoe, txt: ''});
-    drawCalcPlan(); toast(`Added: ${t.m[c.j].s} uses ${af.dataset.addfoe}`); return true;
+    drawCalc(true); toast(`Added: ${t.m[c.j].s} uses ${af.dataset.addfoe}`); return true;
   }
   const ck = tg.closest('[data-cko]');
   if (ck) {
@@ -2135,8 +2146,14 @@ function calcEvents(e) {
   if (ad) {
     e.preventDefault();
     const x = calcMe();
+    // a move from a different mon than the one out at the end of the plan: put the switch in first
+    // (the switch step shows what the AI picks against the mon leaving, hitting the one coming in)
+    const ps = ((st.plans[t.n] || {}).steps || []).filter(s => s.kind || s.txt || s.me || s.foe != null);
+    const last = [...ps].reverse().map(stepMon).find(Boolean);
+    const sw = last && last.k !== x.k;
+    if (sw) addStep(t, {kind: 'switch', foe: c.j, me: label(x.m), mk: x.k, txt: ''});
     addStep(t, {kind: 'move', foe: c.j, me: label(x.m), mk: x.k, mv: ad.dataset.addmv, txt: ''});
-    toast(`Added to plan: ${label(x.m)} · ${shortMv(ad.dataset.addmv)}`, 1600); drawCalcPlan(); return true;
+    toast(sw ? `Added: switch ${label(last.m)} → ${label(x.m)}, then ${shortMv(ad.dataset.addmv)}` : `Added to plan: ${label(x.m)} · ${shortMv(ad.dataset.addmv)}`, 2000); drawCalc(true); return true;
   }
   const sw = tg.closest('[data-addsw]');
   if (sw) {
@@ -2203,6 +2220,12 @@ function addStep(t, step) {
   p.steps.push(step);
   savePlanObj(t, p);
 }
+// put the dragged steps in their new order; steps that weren't on screen keep their places
+function reorderSteps(steps, order) {
+  const slots = order.slice().sort((a, b) => a - b), out = steps.slice();
+  slots.forEach((pos, n) => { out[pos] = steps[order[n]]; });
+  return out;
+}
 function stepMon(s) { const a = alive(); return (s.mk && a.find(x => x.k === s.mk)) || a.find(x => label(x.m) === s.me) || null; }
 const killTxt = (z, crit) => { const k = crit ? z.critKills : z.kills; return z.pct ? `${k}%` : `${k}/${z.n}`; };
 const pctR = z => `${Math.round(100 * z.lo / z.mx)}–${Math.round(100 * z.hi / z.mx)}%`;
@@ -2210,15 +2233,41 @@ const pctR = z => `${Math.round(100 * z.lo / z.mx)}–${Math.round(100 * z.hi / 
 // A switch-in takes the move the AI picked against the mon that was out before it.
 // Gym leaders: everyone starts at the cap, 1 exp short of the next level. A KO shares the foe's exp between the mons
 // that faced it (Gen 3 rule), levels them up, and every later step is worked out at the new level.
+// their moves that always drop your stats when they hit
+const FOE_DROPS = {'Rock Tomb': {spe: -1}, 'Icy Wind': {spe: -1}, 'Mud Shot': {spe: -1}, 'Growl': {atk: -1}, 'Leer': {def: -1}, 'Tail Whip': {def: -1}, 'Screech': {def: -2},
+  'Charm': {atk: -2}, 'Feather Dance': {atk: -2}, 'String Shot': {spe: -1}, 'Scary Face': {spe: -2}, 'Cotton Spore': {spe: -2}, 'Tickle': {atk: -1, def: -1},
+  'Fake Tears': {spd: -2}, 'Metal Sound': {spd: -2}, 'Memento': {atk: -2, spa: -2}};
+const dropOf = n => FOE_DROPS[n] || FOE_DROPS[L.fixMove(n)] || FOE_DROPS[shortMv(n)] || null;
+const fmtB = b => Object.entries(b || {}).filter(([, v]) => v).map(([k, v]) => `${STATN[STATK.indexOf(k)]} ${v > 0 ? '+' : '−'}${Math.abs(v)}`).join(' · ');
+function addB(a, b) { const r = Object.assign({}, a || {}); for (const [k, v] of Object.entries(b || {})) r[k] = Math.max(-6, Math.min(6, (r[k] || 0) + v)); return r; }
 function simPlan(t, steps) {
   const f = fieldOf(t), myHP = {}, foeHP = {}; let prev = null;
+  // stat drops on your mons (Intimidate, Rock Tomb…): they last until that mon switches out
+  const myB = {}, seen = new Set();
+  const addDrop = (x, d, why) => {
+    const ab = x.m.ability, o = myB[x.k] || (myB[x.k] = {b: {}, why: []}); let any = false;
+    for (const [k, v] of Object.entries(d)) { if (ab === 'Clear Body' || ab === 'White Smoke' || (ab === 'Hyper Cutter' && k === 'atk')) continue; o.b[k] = Math.max(-6, (o.b[k] || 0) + v); any = true; }
+    if (any) o.why.push(why); else if (!o.why.length) delete myB[x.k];
+    return any;
+  };
+  const dropsOf = x => myB[x.k] ? {b: Object.assign({}, myB[x.k].b), why: myB[x.k].why.slice()} : null;
+  const bookkeep = (x, j, s) => {
+    if (!seen.has(j)) {
+      seen.add(j);
+      // Intimidate hits whoever is out when it comes in
+      const ph = prev && (myHP[prev.x.k] || [1, 1]);
+      const tgt = prev && prev.x.k !== x.k && ph[1] > 0 && s.kind === 'switch' ? prev.x : x;
+      if (t.m[j].a === 'Intimidate') addDrop(tgt, {atk: -1}, `${t.m[j].s}'s Intimidate`);
+    }
+    if (prev && prev.x.k !== x.k) delete myB[prev.x.k];
+  };
   const cap = leaderCap(t), lvS = {}, part = {}, gone = new Set();
   const lvAt = x => lvS[x.k] ? lvS[x.k].lv : fightLv(x, t);
   const maxAt = (x, lv) => L.mkMon(Object.assign(meInput(x, t, {level: lv}), {curHP: undefined})).maxHP();
   const startMe = x => { const o = meInput(x, t, {level: lvAt(x)}), v = o.curHP != null ? o.curHP : maxAt(x, lvAt(x)); return [v, v]; };
   const startFoe = j => { const s = bat(t).foe[j], v = s && s.hp != null ? s.hp : L.mkMon(foeInput(t.m[j])).maxHP(); return [v, v]; };
   const mid = h => Math.max(1, Math.round((h[0] + h[1]) / 2));
-  const runAt = (x, hx, j, hf) => L.run(meInput(x, t, {curHP: mid(hx), level: lvAt(x)}), foeInput(t.m[j], t, j, {curHP: mid(hf)}), f);
+  const runAt = (x, hx, j, hf) => { const o = meInput(x, t, {curHP: mid(hx), level: lvAt(x)}); if (myB[x.k]) o.boosts = addB(o.boosts, myB[x.k].b); return L.run(o, foeInput(t.m[j], t, j, {curHP: mid(hf)}), f); };
   const meet = (x, j) => { if (!(myHP[x.k] && myHP[x.k][1] <= 0)) (part[j] || (part[j] = new Set())).add(x.k); };
   const award = (out, j) => {
     if (!cap || gone.has(j) || out.hf1[0] > 0) return;
@@ -2253,10 +2302,11 @@ function simPlan(t, steps) {
   };
   const res = steps.map((s, si) => {
     const x = s.me || s.mk ? stepMon(s) : null, j = s.foe != null && t.m[s.foe] ? s.foe : null;
+    if (x && j != null) bookkeep(x, j, s);
     if (!s.kind) { if (x && j != null) { prev = {x, j}; meet(x, j); } return null; }
     if (!x || j == null) return null;
     const hx = myHP[x.k] || startMe(x), hf = foeHP[j] || startFoe(j);
-    const out = {x, m: t.m[j], hx0: hx, hf0: hf, foeDown: hf[1] <= 0, meDown: hx[1] <= 0, lv: lvAt(x), cap};
+    const out = {x, m: t.m[j], hx0: hx, hf0: hf, foeDown: hf[1] <= 0, meDown: hx[1] <= 0, lv: lvAt(x), cap, drops: dropsOf(x)};
     if (!out.meDown) meet(x, j);
     if (out.foeDown || out.meDown) { out.hx1 = hx; out.hf1 = hf; prev = {x, j}; return out; }
     let r; try { r = runAt(x, hx, j, hf); } catch (e) { return null; }
@@ -2294,13 +2344,31 @@ function simPlan(t, steps) {
         if (meFirst && dmg && mine.hi >= hf[0]) out.mayKO = true;
       }
     }
+    // a stat-dropping move they use (or very likely use) lands on you for the steps after this one
+    const used = s.kind === 'foe' ? (out.foeMv ? [{z: out.foeMv, sure: true}] : [])
+      : out.noReply || out.noMove || out.free ? [] : (out.picks || []).filter(q => q.z && (out.picks.length === 1 || out.picks.length === 2)).map(q => ({z: q.z, sure: out.picks.length === 1}));
+    for (const u of used) { const d = dropOf(u.z.name); if (d && hx[1] > 0 && addDrop(x, d, `${t.m[j].s}'s ${shortMv(u.z.name)}${u.sure ? '' : ' (likely)'}`)) out.newDrop = {b: d, mv: shortMv(u.z.name), sure: u.sure}; }
     out.hf1 = foeHP[j] || hf;
     award(out, j);
     out.hx1 = myHP[x.k] || hx;
     prev = {x, j}; return out;
   });
   res.cap = cap; res.lvEnd = {}; for (const [k, v] of Object.entries(lvS)) res.lvEnd[k] = v.lv;
+  res.endB = prev && myB[prev.x.k] ? Object.assign({k: prev.x.k, j: prev.j}, dropsOf(prev.x)) : null; res.endK = prev ? prev.x.k : null; res.seen = seen;
   return res;
+}
+// the stat drops the plan has on this mon right now (end of the plan, or the step you opened), plus Intimidate from a foe that hasn't come out yet
+function planDrops(t, x, j, at) {
+  if (at && at.k === x.k && at.j === j) return at.drops || null;
+  const steps = ((st.plans[t.n] || {}).steps || []).filter(s => s.kind || s.txt || s.me || s.foe != null);
+  const sim = steps.length ? simPlan(t, steps) : null;
+  if (sim && sim.endK && sim.endK !== x.k) return null;
+  let d = sim && sim.endB ? {b: sim.endB.b, why: sim.endB.why} : null;
+  const ab = x.m.ability;
+  if (t.m[j] && t.m[j].a === 'Intimidate' && !(sim && sim.seen.has(j)) && !['Clear Body', 'White Smoke', 'Hyper Cutter'].includes(ab)) {
+    d = d ? {b: addB(d.b, {atk: -1}), why: d.why.concat(`${t.m[j].s}'s Intimidate`)} : {b: {atk: -1}, why: [`${t.m[j].s}'s Intimidate`]};
+  }
+  return d;
 }
 function pickTxt(p) {
   const z = p.z; if (!z) return '';
@@ -2364,6 +2432,7 @@ function stepBody(t, s, inf) {
     if (inf.foeDown) d += `<span class="warn">${esc(m.s)} has already fainted by this step</span>`;
     else if (inf.meDown) d += `<span class="warn">${esc(nm)} has fainted by this step (worst case)</span>`;
     else {
+      if (inf.drops) d += `<span class="drop"><b>${fmtB(inf.drops.b)}</b> <span class="mut">${esc(inf.drops.why.join(', '))}</span></span>`;
       if (s.kind === 'move' && inf.mine) {
         const z = inf.mine;
         d += z.status || z.err ? `<span class="you">status move</span>` : `<span class="you">${pctR(z)}${z.kills === z.n ? ' · KOs' : z.kills ? ` · KOs ${killTxt(z)}` : koShort(z.ko) ? ' · ' + esc(koShort(z.ko)) : ''}</span>`;
@@ -2377,6 +2446,7 @@ function stepBody(t, s, inf) {
       if (s.kind === 'switch' && inf.picks && inf.picks.some(p => p.z && /Pursuit/.test(p.z.name))) d += `<span class="mut sm2">Pursuit hits the mon leaving at double power.</span>`;
       if (s.kind === 'foe') d += `<span class="hpc">${esc(nm)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP</span>`;
       else d += `<span class="hpc">${esc(nm)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP · ${esc(m.s)} ${hr(inf.hf0)}→<strong>${hr(inf.hf1)}</strong></span>`;
+      if (inf.newDrop) d += `<span class="drop"><b>→ ${fmtB(inf.newDrop.b)}</b> <span class="mut">from ${esc(inf.newDrop.mv)}${inf.newDrop.sure ? '' : ' if they use it'}, until ${esc(nm)} switches out</span></span>`;
       if (inf.xp) d += xpLine(inf.xp);
     }
     h += `<div class="sd">${d}</div>`;
@@ -2395,7 +2465,7 @@ function drawCalcPlan() {
   const pall = plansOf(t.n), pact = pall.find(z => z.active);
   el.innerHTML = `<div class="cph"><b>Battle plan${pall.length > 1 && pact ? ` · ${esc(planName(t.n, pact))}` : ''}</b><span class="mut">${steps.length ? `${steps.length} step${steps.length > 1 ? 's' : ''}` : 'tap ＋ on a move'}</span><button class="btn sm" data-openplan>Edit plan</button></div>
     <div class="swr"><span class="mut">⇄ Add a switch${lastMon ? ` from ${esc(label(lastMon.m))}` : ''} to</span><div class="swl">${others.map(y => `<button data-addsw="${esc(y.k)}" class="${y.k === x.k ? 'cur' : ''}">${spr(y.m.species, 26)}${esc(label(y.m))}</button>`).join('')}</div></div>
-    ${steps.length ? `<div class="psl">${steps.map((s, i) => `<div class="pst"><span class="pnum">${i + 1}</span>${s.kind ? `<div class="pgo sxw" data-sx="${p.steps.indexOf(s)}" role="button" tabindex="0">${stepBody(t, s, sim[i])}</div>` : `<button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc"><div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}</button>`}<button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
+    ${steps.length ? `<div class="psl" data-drag="${esc(t.n)}">${steps.map((s, i) => `<div class="pst" data-dragi="${p.steps.indexOf(s)}"><span class="pnum">${i + 1}</span>${s.kind ? `<div class="pgo sxw" data-sx="${p.steps.indexOf(s)}" role="button" tabindex="0">${stepBody(t, s, sim[i])}</div>` : `<button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc"><div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}</button>`}<button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
 }
 // sprite picker popup (used instead of dropdowns)
 function myPickItems(cur) { const t = mem.calc ? mem.calc.t : D.trainers[st.ti]; return alive().map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${fightLv(y, t)}`, on: y.k === cur, pty: y.party})); }
@@ -2487,15 +2557,16 @@ function openPlan() {
       ${plansOf(t.n).length > 1 || p.nm ? `<label class="f">Plan name</label><input type="text" id="pName" value="${esc(p.nm || '')}" placeholder="${esc(planName(t.n, {pid: p.pid || 1}))}">` : ''}
       <label class="f">Lead</label>${pkBtn('lead', -1, leadMon(), null)}
       ${(sim = simPlan(t, p.steps), '')}<label class="f">Mons in this plan</label>${planMonsRow(t, p, sim, true) || '<p class="mut sm" style="margin:2px">None yet. They show up here as you add steps.</p>'}${capNote(sim.cap)}
-      <label class="f">Order & switches</label>${p.steps.map((s, i) => s.kind ? `<div class="stp2 k" data-i="${i}"><div class="r1"><b>${i + 1}</b><div class="grow skb sxw" data-sx="${i}">${stepBody(t, s, sim[i])}</div></div>
-        <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="Note (optional)"><button class="btn sm" data-calc>Calc</button><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>` : `<div class="stp2" data-i="${i}"><div class="r1"><b>${i + 1}</b>
+      <label class="f">Order & switches</label><div class="pesteps" data-drag="pe">${p.steps.map((s, i) => s.kind ? `<div class="stp2 k" data-i="${i}" data-dragi="${i}"><div class="r1"><b>${i + 1}</b><div class="grow skb sxw" data-sx="${i}">${stepBody(t, s, sim[i])}</div></div>
+        <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="Note (optional)"><button class="btn sm" data-calc>Calc</button><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>` : `<div class="stp2" data-i="${i}" data-dragi="${i}"><div class="r1"><b>${i + 1}</b>
         ${pkBtn('foe', i, null, s.foe)}${pkBtn('me', i, stepMon(s), null, s.me)}</div>
-        <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="e.g. Brick Break x2, switch to Horsea on Sludge Bomb"><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>`).join('')}
+        <div class="r2"><input type="text" data-k="txt" value="${esc(s.txt)}" placeholder="e.g. Brick Break x2, switch to Horsea on Sludge Bomb"><div class="ctl"><button data-mv="-1" aria-label="Move up">↑</button><button data-mv="1" aria-label="Move down">↓</button><button data-del aria-label="Delete">✕</button></div></div></div>`).join('')}</div>
       <div class="row wrap"><button class="btn sm pri" data-fromcalc>＋ Add from calc</button><button class="btn sm" data-add>＋ Note step</button><button class="btn sm" data-fill>One step per enemy</button></div>
       <p class="mut" style="font-size:12.5px;margin:6px 2px 0">In the calc, tap ＋ on a move or pick “Add a switch to”. Steps show the damage both ways for your current HP and levels.</p>
 
       <label class="f">Notes</label><textarea id="pNotes" placeholder="Items to buy, Rare Candy timing, what to do if they crit…">${esc(p.notes)}</textarea>
       <div class="row" style="margin-top:12px"><span class="saved grow" id="psaved">Changes save automatically</span>${st.plans[t.n] ? `<button class="btn sm" data-clear>Delete ${plansOf(t.n).length > 1 ? 'this plan' : 'plan'}</button>` : ''}<button class="btn pri" data-close>Done</button></div>`;
+    const bx = $('#pe .pesteps'); if (bx) bx.dragCb = order => { p.steps = reorderSteps(p.steps, order); save(); draw(); };
   };
   openSheet(`Plan · ${esc(t.n)}`, '<div class="pe" id="pe"></div>', () => {
     draw();
@@ -2542,6 +2613,365 @@ function openPlan() {
   mem.afterClose = () => { if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); if (st.tab === 'run') renderRun(); };
 }
 
+// ================= plan finder: the battle solver (runs in a web worker, falls back to the page)
+const SOLVE_KEY = 'ekpocket.solve';
+let SOLVER = null, solveSeq = 0;
+const solveJobs = new Map();
+function solveStore() { try { return JSON.parse(localStorage.getItem(SOLVE_KEY) || '{}'); } catch (e) { return {}; } }
+function solveSave(o) {
+  // keep the last few fights only: results are big and stay on this device
+  const keys = Object.keys(o.res || {}).sort((a, b) => (o.res[b].at || 0) - (o.res[a].at || 0));
+  keys.slice(5).forEach(k => delete o.res[k]);
+  try { localStorage.setItem(SOLVE_KEY, JSON.stringify(o)); } catch (e) { try { o.res = {}; localStorage.setItem(SOLVE_KEY, JSON.stringify(o)); } catch (e2) {} }
+}
+// defaults: never lose a mon (no planned losses, no crit/roll risk), items as held, no relearns
+function solveOpts() { const o = Object.assign({box: false, shift: false, risk: 'none', sac: 'none', sacKeys: [], items: 'held', relearn: false}, solveStore().opts || {}); delete o.mode; return o; }
+function solveResult(n) { return (solveStore().res || {})[n] || null; }
+
+function solverWorker() {
+  if (SOLVER === false) return null;
+  if (SOLVER) return SOLVER;
+  try {
+    SOLVER = new Worker('solverw.js');
+    SOLVER.onmessage = e => solverMsg(e.data);
+    SOLVER.onerror = () => { const jobs = [...solveJobs.entries()]; try { SOLVER.terminate(); } catch (e) {} SOLVER = false; jobs.forEach(([id, job]) => { if (!job.heard) solveInline(id, job); }); };
+  } catch (e) { SOLVER = false; }
+  return SOLVER || null;
+}
+function solverMsg(m) {
+  const job = solveJobs.get(m.id); if (!job) return;
+  job.heard = true;
+  if (m.progress) { if (job.onProgress) job.onProgress(m.progress); return; }
+  solveJobs.delete(m.id); clearTimeout(job.timer);
+  if (m.error) job.reject(m.error); else job.resolve(m.res);
+}
+function loadSolverScript() {
+  if (window.EKSolve) return Promise.resolve();
+  return new Promise((ok, bad) => { const s = document.createElement('script'); s.src = 'solver.js'; s.onload = ok; s.onerror = bad; document.head.appendChild(s); });
+}
+function solveInline(id, job) {
+  loadSolverScript().then(() => setTimeout(() => {
+    try {
+      const X = window.EKSolve, q = job.payload, prog = p => job.onProgress && job.onProgress(p);
+      const res = job.kind === 'run' ? X.run(q.req, prog) : job.kind === 'rate' ? X.rate(q.req, q.steps, q.v, prog) : X.alts(q.req, q.path, q.at, q.v, prog);
+      solveJobs.delete(id); job.resolve(res);
+    } catch (e) { solveJobs.delete(id); job.reject(String(e && e.message || e)); }
+  }, 40)).catch(() => { solveJobs.delete(id); job.reject('Could not load the solver'); });
+}
+function solverCall(kind, payload, onProgress) {
+  return new Promise((resolve, reject) => {
+    const id = ++solveSeq, job = {kind, payload, resolve, reject, onProgress, heard: false};
+    solveJobs.set(id, job);
+    const w = solverWorker();
+    if (!w) { solveInline(id, job); return; }
+    try { w.postMessage(Object.assign({id, kind}, payload)); } catch (e) { solveInline(id, job); return; }
+    // a worker that never answers (blocked by the page's sandbox): do it on the page instead
+    job.timer = setTimeout(() => { if (!job.heard && solveJobs.has(id)) { try { w.terminate(); } catch (e) {} SOLVER = false; solveInline(id, job); } }, 4000);
+  });
+}
+
+// held items you could have in vanilla Emerald, by the first trainer (D.trainers index) you'd fight with them
+// [item, from trainer index, where, type it boosts]
+const VAN_ITEMS = [
+  ['Oran Berry', 0, 'Route 102 berry tree'], ['Pecha Berry', 0, 'Route 102 berry tree'],
+  ['Cheri Berry', 14, 'Route 104 berry trees'], ['Chesto Berry', 14, 'Pretty Petal shop girl (Route 104) or the Rustboro Seedot trade'],
+  ['Rawst Berry', 14, 'Pretty Petal shop girl (Route 104, random daily)'], ['Aspear Berry', 14, 'Pretty Petal shop girl (Route 104, random daily)'],
+  ['Sitrus Berry', 142, 'Route 118 east berry trees (Surf)'], ['Lum Berry', 197, 'Lilycove man or Berry Master\'s wife (random daily)'],
+  ['Quick Claw', 14, 'Rustboro Trainers\' School'], ['Miracle Seed', 18, 'Petalburg Woods (Cut)', 'Grass'],
+  ['Silk Scarf', 29, 'Dewford, house north of the port', 'Normal'], ['Soft Sand', 38, 'Route 109 beach', 'Ground'],
+  ['Black Glasses', 80, 'Route 116, hidden past Rusturf (Rock Smash)', 'Dark'], ['Hard Stone', 80, 'Trick House puzzle 3', 'Rock'],
+  ['Charcoal', 125, 'Lavaridge Herb Shop', 'Fire'], ['Mystic Water', 167, 'Castform from the Weather Institute', 'Water'],
+  ['Magnet', 177, 'Trick House puzzle 6', 'Electric'], ['King\'s Rock', 246, 'Mossdeep'], ['Shell Bell', 246, 'Shoal Cave'],
+  ['Focus Band', 246, 'Shoal Cave'], ['Never-Melt Ice', 246, 'Shoal Cave', 'Ice'],
+];
+const RELEARN_FROM = 103;   // Pokémon Trainer Red #2 (Route 113): the Fallarbor Move Relearner is next door
+const canRelearn = t => (TIDX[t.n] != null ? TIDX[t.n] : -1) >= RELEARN_FROM;
+function itemPool(t, mode) {
+  if (mode !== 'berries' && mode !== 'avail') return null;
+  const ti = TIDX[t.n]; if (ti == null) return null;
+  return VAN_ITEMS.filter(([n, from]) => ti >= from && (mode === 'avail' || /Berry$/.test(n))).map(([n, , src, ty]) => ({n, src, ty: ty || null, u: !/Berry$/.test(n)}));
+}
+// level-up moves the Move Relearner can teach it now (EK learnset, up to its level in this fight)
+function relearnList(x, mi) {
+  const dx = D.dex[normSp(mi.species)] || D.dex[normSp(x.m.species)];
+  if (!dx) return [];
+  const have = new Set(mi.moves.map(n => L.fixMove(n))), out = [];
+  for (const [l, q] of dx.ls) { const n = mvName(q); if (l <= mi.level && !have.has(L.fixMove(n)) && !out.includes(n)) out.push(n); }
+  return out;
+}
+// what the solver needs: your mons as the calc sees them in this fight, their team, EK move numbers
+function solverReq(t, o, picked) {
+  const mons = o.box ? alive() : alive().filter(x => x.party);
+  const cap = leaderCap(t), rl = !!o.relearn && canRelearn(t);
+  const team = mons.map(x => {
+    const mi = meInput(x, t), lv = mi.level, g = growthOf(x);
+    let expTab = null, exp0 = 0;
+    if (cap && g && window.EKSav) { expTab = {}; for (let l = lv; l <= Math.min(100, lv + 8); l++) expTab[l] = EKSav.expFor(l, g); exp0 = EKSav.expFor(lv + 1, g) - 1; }
+    return {k: x.k, name: label(x.m), species: mi.species, level: lv, nature: mi.nature, ivs: mi.ivs, ability: mi.ability, item: mi.item || '', moves: mi.moves, hp: null, status: '', expTab, exp0,
+      relearn: rl ? relearnList(x, mi) : null};
+  });
+  const names = new Set(); team.forEach(m => m.moves.concat(m.relearn || []).forEach(n => names.add(n))); t.m.forEach(m => m.m.forEach(n => names.add(n)));
+  const moveMeta = {};
+  for (const n of names) { const mi = moveInfo(n); moveMeta[L.fixMove(n)] = {acc: mi.acc, pp: mi.pp, prio: mi.prio}; }
+  const sacKeys = (o.sacKeys || []).filter(k => team.some(m => m.k === k));
+  return {trainer: {n: t.n, w: t.w, b: t.b, ai: t.ai, d: t.d, m: t.m}, team, moveMeta, cap, picked: picked || null, itemPool: itemPool(t, o.items),
+    opts: {risk: o.risk || 'none', sac: o.sac === 'some' && !sacKeys.length ? 'none' : o.sac || 'none', sacKeys, shift: !!o.shift, ms: o.ms || (o.box ? 9000 : 6000), tactics: true}};
+}
+function solveSig(req, o) {
+  return hashStr(JSON.stringify([req.team.map(m => [m.k, m.species, m.level, m.moves, m.item, m.ability, m.nature, m.ivs, m.relearn]), !!o.box, !!o.shift, req.opts.risk, req.opts.sac, req.opts.sacKeys, o.items || 'held']));
+}
+function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
+
+function startSolve(t, extra) {
+  if (mem.solving) return;
+  const o = Object.assign(solveOpts(), extra || {});
+  if (!curSave()) { toast('Load your .sav first so the solver knows your team.'); return; }
+  const req = solverReq(t, o);
+  if (!req.team.length) { toast('No mons to plan with.'); return; }
+  mem.solving = {n: t.n, p: 0.01, msg: 'Starting'};
+  renderSolveSlot(t);
+  const t0 = Date.now();
+  solverCall('run', {req}, p => { if (mem.solving && mem.solving.n === t.n) { mem.solving.p = p.p || mem.solving.p; mem.solving.msg = p.msg || mem.solving.msg; paintSolveProgress(); } })
+    .then(res => {
+      mem.solving = null;
+      if (res && res.error) { toast(res.error); renderSolveSlot(t); return; }
+      const store = solveStore(); store.res = store.res || {};
+      store.res[t.n] = {sig: solveSig(req, o), at: Date.now(), opts: o, res, ms: Date.now() - t0, pick: 0};
+      solveSave(store);
+      renderSolveSlot(t);
+    })
+    .catch(err => { mem.solving = null; toast('Solver stopped: ' + String(err).slice(0, 80)); renderSolveSlot(t); });
+}
+function paintSolveProgress() {
+  const el = $('#solvProg'); if (!el || !mem.solving) return;
+  el.querySelector('i').style.width = Math.round(100 * Math.min(1, mem.solving.p)) + '%';
+  const m = el.querySelector('.msg'); if (m) m.textContent = mem.solving.msg || '';
+}
+function renderSolveSlot(t) { const el = $('#solvSlot'); if (el) el.outerHTML = solverCard(t); else rerender(); }
+
+const SOLVE_SAC = [['none', 'None'], ['some', 'Chosen mons'], ['any', 'Any']];
+const SOLVE_RISK = [['none', '0%'], ['1', '1%'], ['5', '5%'], ['15', '15%'], ['any', 'Any']];
+const SOLVE_ITEMS = [['held', 'As held'], ['berries', 'Berries'], ['avail', 'Any by now']];
+// the settings: what you'll accept losing, items, Heart Scale moves, which mons
+function solveSettings(t, o) {
+  const seg = (k, list, cur, lab) => `<div class="fvt" role="group" aria-label="${lab}">${list.map(([v, n]) => `<button class="${cur === v ? 'on' : ''}" data-sopt="${k}:${v}">${n}</button>`).join('')}</div>`;
+  const rl = canRelearn(t);
+  let h = `<div class="solset">
+    <span class="sk">Losses</span>${seg('sac', SOLVE_SAC, o.sac || 'none', 'Sacrifices allowed')}`;
+  if (o.sac === 'some') {
+    const mons = o.box ? alive() : alive().filter(x => x.party), keys = new Set(o.sacKeys || []);
+    h += `<span class="sk"></span><div class="sacpick">${mons.map(x => `<button class="sacm ${keys.has(x.k) ? 'on' : ''}" data-sack="${x.k}">${spr(x.m.species, 26)}<span>${esc(label(x.m))}</span></button>`).join('')}</div>`;
+  }
+  h += `<span class="sk">Crit risk</span>${seg('risk', SOLVE_RISK, o.risk || 'none', 'Risk of losing a mon you will accept')}
+    <span class="sk">Items</span>${seg('items', SOLVE_ITEMS, o.items || 'held', 'Held items')}
+    <span class="sk">Moves</span><label class="soltog ${rl ? '' : 'dis'}"><input type="checkbox" data-sopt="relearn" ${o.relearn && rl ? 'checked' : ''} ${rl ? '' : 'disabled'}> Heart Scale moves${rl ? '' : ' <small>(from Red #2, Route 113)</small>'}</label>
+    <span class="sk">Mons</span><div class="solrow">${seg('box', [['0', 'Party'], ['1', 'Whole box']], o.box ? '1' : '0', 'Which mons')}<label class="soltog"><input type="checkbox" data-sopt="shift" ${o.shift ? 'checked' : ''}> Shift mode</label></div>
+  </div>`;
+  const note = [];
+  if (o.sac === 'some' && !(o.sacKeys || []).length) note.push('Tap the mons it may sacrifice.');
+  if (o.items === 'berries') note.push('Berries you could have by now in vanilla Emerald (Sitrus from Route 118, Lum from Lilycove).');
+  if (o.items === 'avail') note.push('Any held item you could have by now in vanilla Emerald, berries included.');
+  if (note.length) h += `<p class="mut sm">${note.map(esc).join(' ')}</p>`;
+  return h;
+}
+const SOLVE_RISK_TXT = r => r === 'any' ? 'any crit risk' : r && r !== 'none' ? `up to ${r}% risk` : 'no crit risk';
+const SOLVE_SAC_TXT = (o, nm) => o.sac === 'any' ? 'sacrifices allowed' : o.sac === 'some' ? `may lose ${nm || 'chosen mons'}` : 'no losses';
+const pctTxt = p => p < 0.0005 ? '0%' : p < 0.01 ? (100 * p).toFixed(2) + '%' : p < 0.1 ? (100 * p).toFixed(1) + '%' : Math.round(100 * p) + '%';
+const TACTIC_HOW = {
+  pre: (tc) => tc.st === 'slp' ? 'Get it put to sleep before the fight (a wild Pokémon\'s sleep move works). Asleep it can\'t be statused again, and the AI won\'t click status moves, Counter or Mirror Coat on it. Use it only as a pivot: it stays asleep as long as it never tries to attack.'
+    : tc.st === 'brn' ? 'Get it burned before the fight (a wild Will-O-Wisp or Flame Body mon). Physical hits are halved, but the AI can\'t put it to sleep, paralyse or poison it, and it stops clicking those moves on it.'
+      : 'Get it poisoned (not badly) before the fight. It loses 1/8 HP a turn, but can\'t be put to sleep, paralysed or burned, and the AI stops clicking those moves on it.',
+  bait: () => 'Bring it to that HP before the fight (wild battles or poison steps). While it\'s in, the AI only sees a kill with that one move, so it clicks it every time: switch the absorber in to take it.',
+  pinch: () => 'Bring it to that HP before the fight so its ability is already on (1.5x power on its type).',
+};
+function solverCard(t) {
+  const run = mem.solving && mem.solving.n === t.n ? mem.solving : null;
+  const so = solveResult(t.n), o = solveOpts();
+  let h = `<section class="card solv" id="solvSlot"><div class="solh"><b>Plan finder</b><span class="mut">the safest route through this fight</span></div>`;
+  if (run) {
+    h += `<div class="solprog" id="solvProg"><span class="sbar"><i style="width:${Math.round(100 * run.p)}%"></i></span><span class="msg mut">${esc(run.msg || '')}</span></div><p class="mut sm">Plays every turn against EK's AI with every damage roll and crit. Takes a few seconds; it won't redo itself unless you ask.</p>`;
+    return h + '</section>';
+  }
+  const opts = solveSettings(t, o);
+  if (!so) {
+    h += opts + `<button class="btn pri solgo" data-act="solve">Find the best plan</button>
+      <p class="mut sm">Uses AI baits, pivots, Intimidate, absorb abilities, pre-status and pre-set HP. By default it looks for a win with no losses and no crit risk, and tells you if that can't be done.</p>`;
+    return h + '</section>';
+  }
+  const req = solverReq(t, so.opts), stale = solveSig(req, so.opts) !== so.sig;
+  const R = so.res, pi = Math.min(so.pick || 0, R.plans.length - 1), P = R.plans[pi];
+  if (stale) h += `<div class="solstale">Your team has changed since this was worked out. <button class="lnk" data-act="solve">Re-run</button></div>`;
+  if (R.plans.length > 1) h += `<div class="soltabs">${R.plans.map((p, x) => `<button class="${x === pi ? 'on' : ''}" data-splan="${x}">${esc(p.label)}<small>${p.lost.length ? `${p.lost.length} lost` : pctTxt(p.pAny)}</small></button>`).join('')}</div>`;
+  const won = P.result === 'win', safe = won && !P.lost.length && P.pAny < 0.0005;
+  const V = P.verdict || {ok: safe, why: [], fix: []};
+  const head = !won ? (P.result === 'loss' ? 'No win found with these mons' : 'Couldn\'t finish the fight') : P.lost.length ? `Wins, loses ${P.lost.map(esc).join(', ')}` : 'Wins with no losses';
+  h += `<div class="solsum ${V.ok && safe ? 'good' : V.ok ? 'ok' : 'bad'}"><b>${head}</b>
+    <span>${won ? `${pctTxt(P.pAny)} chance of losing a mon${P.crit > 0.0005 ? ` (crits ${pctTxt(P.crit)})` : ''}` : 'Try the whole box, Think longer, or more levels'}</span>
+    <span class="mut">${P.turns} turns · ${P.steps.filter(s => s.kind === 'switch').length} switches${P.brk > 0.05 ? ` · goes off-script ${pctTxt(P.brk)}` : ''}</span>
+    ${safe ? '<em class="cs">Crit-safe</em>' : ''}</div>`;
+  // settings it couldn't meet: say what it needs, one tap to change them and re-run
+  if (!V.ok && pi === 0) h += solveVerdict(t, so.opts, V);
+  if (R.picked) h += `<div class="solteam"><span class="mut">Bring</span>${R.picked.map(k => { const x = myMons().find(y => y.k === k); return x ? spr(x.m.species, 32) : ''; }).join('')}</div>`;
+  if (P.prep && P.prep.length) h += `<div class="soltac"><div class="tac prep"><b>Before the fight</b>${P.prep.map(pp => `<p>${pp.kind === 'item' ? `Give <b>${esc(pp.name)}</b> the ${esc(pp.item)}${pp.was ? ` (instead of ${esc(pp.was)})` : ''}${pp.src ? ` · <span class="mut">${esc(pp.src)}</span>` : ''}`
+    : `Relearn <b>${esc(pp.move)}</b> on ${esc(pp.name)}${pp.drop ? `, forget ${esc(pp.drop)}` : ''} · <span class="mut">Heart Scale, Fallarbor Move Relearner</span>`}</p>`).join('')}</div></div>`;
+  if (P.tactics && P.tactics.length) h += `<div class="soltac">${P.tactics.map(tc => `<div class="tac"><b>${esc(tc.label)}</b><p>${esc((TACTIC_HOW[tc.kind] || (() => ''))(tc))}</p></div>`).join('')}</div>`;
+  h += `<ol class="solsteps">${P.steps.map((s, n) => solveStepRow(t, s, n)).join('')}</ol>`;
+  h += `<div class="solact"><button class="btn sm pri" data-act="solveuse">Use as my plan</button><button class="btn sm" data-act="solve">Re-run</button>${!safe ? '<button class="btn sm" data-act="solvelong">Think longer</button>' : ''}<button class="btn sm" data-act="solveopts">Options</button></div>`;
+  if (mem.solveOpts) h += opts;
+  const sacNm = (so.opts.sacKeys || []).map(k => { const x = myMons().find(y => y.k === k); return x ? label(x.m) : ''; }).filter(Boolean).join(', ');
+  h += `<p class="mut sm">${esc(SOLVE_SAC_TXT(so.opts, sacNm))} · ${SOLVE_RISK_TXT(so.opts.risk)} · items ${({held: 'as held', berries: 'berries', avail: 'any by now'})[so.opts.items || 'held']}${so.opts.relearn && canRelearn(t) ? ' · Heart Scale moves' : ''} · ${so.opts.shift ? 'Shift mode' : 'Set mode (no free switch when theirs faints)'} · ${so.opts.box ? 'whole box' : 'party only'} · worked out ${ago(so.at)}. Tap a turn for the AI's odds and your other options. "Off-script" is the chance of a miss, flinch, status or a lucky survive that means re-thinking from there.</p>`;
+  return h + '</section>';
+}
+function solveVerdict(t, o, V) {
+  const fix = (V.fix || []).slice();
+  if (!o.box) fix.push({label: 'Try the whole box', set: {box: true}});
+  if ((o.items || 'held') === 'held') fix.push({label: 'Try with items', set: {items: 'avail'}});
+  if (!o.relearn && canRelearn(t)) fix.push({label: 'Try Heart Scale moves', set: {relearn: true}});
+  return `<div class="solverd"><b>Doesn't meet your settings</b>${V.why.map(w => `<p>${esc(w)}</p>`).join('')}
+    <p class="mut sm">Below is the best it found. Change a setting and it'll look again:</p>
+    <div class="solfix">${fix.slice(0, 6).map(f => `<button class="btn sm" data-sfix="${esc(JSON.stringify(f.set))}"${f.long ? ' data-long="1"' : ''}>${esc(f.label)}</button>`).join('')}</div></div>`;
+}
+const deltaTxt = d => d <= 0.0005 ? '' : d < 1 ? `costs ${pctTxt(d)} of a mon` : `costs about ${Math.round(d * 10) / 10} mons`;
+function ago(ts) { const m = Math.round((Date.now() - ts) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; }
+function solveStepRow(t, s, n) {
+  const x = s.mk ? myMons().find(y => y.k === s.mk) : null;
+  const sac = s.sac && s.sac.length, risk = s.pDie || 0;
+  const cls = sac ? 'sac' : risk >= 0.05 ? 'r3' : risk >= 0.005 ? 'r2' : risk > 0.0005 ? 'r1' : 'r0';
+  const tag = sac ? '<em class="t sac">sacrifice</em>' : s.bait ? `<em class="t bait">bait ${esc(s.bait)}</em>` : '';
+  const ko = s.foeHp && s.foeHp.ko ? '<em class="t ko">KO</em>' : '';
+  const lv = (s.lvup || []).length ? `<em class="t lv">Lv ${s.lvup.map(u => u.to).join('/')}</em>` : '';
+  const nmx = esc(x ? label(x.m) : '');
+  const what = s.kind === 'move' ? `<b>${nmx}</b> · ${esc(s.mv)}` : s.kind === 'send' ? `Send in <b>${nmx}</b>` : s.kind === 'switch' ? `Switch to <b>${nmx}</b>` : s.kind === 'stay' ? `Stay in` : esc(s.txt);
+  return `<li class="sst ${cls}" data-sst="${n}"><span class="sn">${n + 1}</span>${x ? spr(x.m.species, 30) : ''}<span class="sw"><span>${what}</span><small class="mut">vs ${esc(s.foeName)}</small></span><span class="sr">${tag}${ko}${lv}${risk > 0.0005 ? `<em class="rk">${pctTxt(risk)}</em>` : ''}</span></li>`;
+}
+// one turn in detail: the AI's odds, what happens, the risks, and (on request) your other options
+function solveStepPop(t, n) {
+  const so = solveResult(t.n); if (!so) return;
+  const P = so.res.plans[Math.min(so.pick || 0, so.res.plans.length - 1)], s = P.steps[n]; if (!s) return;
+  const x = s.mk ? myMons().find(y => y.k === s.mk) : null;
+  const hp = (v, mx) => `${v[0] === v[1] ? v[0] : v[0] + '–' + v[1]}/${mx}`;
+  let h = `<div class="spop"><div class="spnav"><button class="btn sm" data-ssgo="${n - 1}" ${n ? '' : 'disabled'}>‹ Prev</button><b>Turn ${n + 1} of ${P.steps.length}</b><button class="btn sm" data-ssgo="${n + 1}" ${n + 1 < P.steps.length ? '' : 'disabled'}>Next ›</button></div>`;
+  h += `<p class="sptitle">${esc(s.txt)} <span class="mut">vs ${esc(s.foeName)}</span></p>`;
+  if (s.my) h += `<p class="sm">${esc(s.my.name)}: ${hp(s.my.hp0, s.my.mx)} → <b>${s.my.hp1[1] ? hp(s.my.hp1, s.my.mx) : 'down'}</b> HP · ${esc(s.foeHp.name)}: ${hp(s.foeHp.hp0, s.foeHp.mx)} → <b>${s.foeHp.ko ? 'KO' : hp(s.foeHp.hp1, s.foeHp.mx)}</b></p>`;
+  if (s.ai && s.ai.length) h += `<div class="sps"><h4>What the AI clicks</h4>${s.ai.map(a => `<div class="aiodd"><span>${esc(a.mv)}</span><span class="sbar"><i style="width:${Math.round(100 * a.p)}%"></i></span><b>${Math.round(100 * a.p)}%</b></div>`).join('')}</div>`;
+  if (s.lines.length) h += `<div class="sps"><h4>What happens</h4>${s.lines.map(l => `<p class="sl ${l.cls}">${esc(l.txt)}</p>`).join('')}</div>`;
+  const deaths = s.risks.filter(r => r.kind !== 'brk' && r.p > 0.0005), brk = s.risks.filter(r => r.kind === 'brk' && r.p > 0.002);
+  if (deaths.length || brk.length) h += `<div class="sps"><h4>Risks</h4>${deaths.map(r => `<p class="sl bad">${pctTxt(r.p)} · ${esc(r.txt)}${r.crit > r.p * 0.5 ? ' (crit)' : ''}</p>`).join('')}${brk.map(r => `<p class="sl warn">${pctTxt(r.p)} · ${esc(r.txt)}</p>`).join('')}</div>`;
+  else h += `<p class="sl good">No way to lose a mon on this turn.</p>`;
+  h += `<div class="sps" id="altBox"><button class="btn sm" data-salts="${n}">Other options here</button></div>`;
+  h += `<div class="spfoot"><button class="btn sm" data-scalc="${n}">Open in calc</button></div></div>`;
+  mem.monPeek = false; openPeek('Plan finder', h);
+}
+function solveAlts(t, n) {
+  const so = solveResult(t.n); if (!so) return;
+  const P = so.res.plans[Math.min(so.pick || 0, so.res.plans.length - 1)];
+  const box = $('#altBox'); if (box) box.innerHTML = `<h4>Other options here</h4><div class="solprog" id="altProg"><span class="sbar"><i style="width:3%"></i></span></div>`;
+  const req = solverReq(t, so.opts, so.res.picked);
+  req.opts.ms = 4000;
+  solverCall('alts', {req, path: P.steps.map(s => s.a), at: n, v: P.v || planV(P)}, p => { const b = $('#altProg i'); if (b) b.style.width = Math.round(100 * (p.p || 0)) + '%'; })
+    .then(list => {
+      const box2 = $('#altBox'); if (!box2) return;
+      box2.innerHTML = `<h4>Other options here</h4>${list.slice(0, 8).map(o => `<div class="altrow"><span class="grd g-${o.grade.k}">${o.grade.n}</span><span>${esc(o.d.txt)}${o.mine ? ' <em class="pl">plan</em>' : ''}</span><small class="mut">${deltaTxt(o.delta)}${o.now > 0.0005 ? `${o.delta > 0.0005 ? ' · ' : ''}${pctTxt(o.now)} risk this turn` : ''}</small></div>`).join('')}
+        <p class="mut sm">Graded like chess.com: how much worse each option leaves the rest of the fight, in "mons lost" (crits and rolls count by their odds).</p>`;
+    }).catch(e => toast('Couldn\'t work out options: ' + String(e).slice(0, 60)));
+}
+function planV(P) { const v = {hp: {}, status: {}}; (P.tactics || []).forEach(tc => { if (tc.kind === 'pre') v.status[teamIndexOf(tc)] = tc.st; else v.hp[teamIndexOf(tc)] = tc.hp; }); return v; }
+function teamIndexOf(tc) { return tc.i; }
+// write the found plan into your plans as a new plan
+function solveUse(t) {
+  const so = solveResult(t.n); if (!so) return;
+  const P = so.res.plans[Math.min(so.pick || 0, so.res.plans.length - 1)];
+  const nameOf = k => { const x = myMons().find(y => y.k === k); return x ? label(x.m) : ''; };
+  const steps = []; let lead = '';
+  for (const s of P.steps) {
+    if (s.kind === 'send') { if (!lead) { lead = nameOf(s.mk); continue; } steps.push({foe: s.foe, me: nameOf(s.mk), mk: s.mk, txt: `Send in ${nameOf(s.mk)}`}); }
+    else if (s.kind === 'switch') steps.push({kind: 'switch', foe: s.foe, me: nameOf(s.mk), mk: s.mk, txt: s.bait ? `Baits ${s.bait}` : ''});
+    else if (s.kind === 'move') steps.push({kind: 'move', foe: s.foe, me: nameOf(s.mk), mk: s.mk, mv: s.mv, txt: ''});
+  }
+  const notes = (P.prep || []).map(pp => 'Before the fight: ' + (pp.kind === 'item' ? `give ${pp.name} the ${pp.item}` : `relearn ${pp.move} on ${pp.name}${pp.drop ? ` (forget ${pp.drop})` : ''}`))
+    .concat((P.tactics || []).map(tc => 'Before the fight: ' + tc.label)).join('\n');
+  const plan = {lead, team: [], steps, notes, nm: 'Plan finder'};
+  const cur = st.plans[t.n] ? clone(st.plans[t.n]) : null;
+  if (!cur || planEmpty(cur)) savePlanObj(t, Object.assign(cur || {}, plan, {pid: (cur && cur.pid) || 1}));
+  else {
+    cur.pid = cur.pid || 1;
+    const old = {}; PF.forEach(k => old[k] = cur[k]);
+    cur.alts = (cur.alts || []).concat(old);
+    Object.assign(cur, plan, {pid: Date.now()});
+    savePlanObj(t, cur);
+  }
+  toast('Saved as a new plan. Your old plan is still in the tabs.');
+  rerender();
+}
+// grade your own plan, step by step
+function rateMyPlan(t) {
+  const p = st.plans[t.n]; if (!p) return;
+  const keyOf = name => { const x = alive().find(y => label(y.m) === name); return x ? x.k : null; };
+  const steps = [];
+  if (p.lead && keyOf(p.lead)) steps.push({type: 'switch', k: keyOf(p.lead)});
+  for (const s of p.steps || []) {
+    const k = s.mk || keyOf(s.me);
+    if (!k) continue;
+    if (s.kind === 'move') steps.push({type: 'move', k, mv: s.mv});
+    else if (s.kind === 'switch') steps.push({type: 'switch', k});
+  }
+  if (!steps.length) { toast('Add some steps to the plan first.'); return; }
+  const o = solveOpts();
+  // the best option at each point may use anyone you're taking: your party plus whoever the plan uses
+  const party = alive().filter(x => x.party).map(x => x.k);
+  const req = solverReq(t, Object.assign({}, o, {box: true}), [...new Set(party.concat(steps.map(x => x.k)))]);
+  req.opts.ms = 9000;
+  mem.monPeek = false;
+  openPeek('Plan review', `<div class="spop"><p class="mut">Checking every step against the best option at that point…</p><div class="solprog" id="rateProg"><span class="sbar"><i style="width:3%"></i></span></div></div>`);
+  solverCall('rate', {req, steps, v: {}}, pr => { const b = $('#rateProg i'); if (b) b.style.width = Math.round(100 * (pr.p || 0)) + '%'; })
+    .then(r => {
+      const rows = r.steps.map((o2, n) => o2.skip ? `<div class="altrow"><span class="grd g-skip">Skipped</span><span class="mut">step ${n + 1} doesn't fit here (mon down or not in)</span></div>`
+        : `<div class="altrow"><span class="grd g-${o2.grade.k}">${o2.grade.n}</span><span>${esc(o2.mine.txt)}</span><small class="mut">${o2.grade.k === 'best' ? '' : `best: ${esc(o2.best ? o2.best.txt : '?')} · ${deltaTxt(o2.delta)}`}</small></div>`).join('');
+      const head = r.accuracy == null ? '' : `<div class="acc"><b>${r.accuracy}</b><span>accuracy</span></div>`;
+      const end = r.end || {};
+      openPeek('Plan review', `<div class="spop">${head}<p class="sm">${end.done === 'win' ? 'Your plan wins' : 'Your plan doesn\'t finish the fight as written'}${end.done === 'win' ? `, with a ${pctTxt(end.pAny || 0)} chance of losing a mon${end.sac >= 0.5 ? ` and ${Math.round(end.sac)} planned loss${end.sac >= 1.5 ? 'es' : ''}` : ''}` : ''}.</p>${rows}
+        <p class="mut sm">Each step is graded by how much it adds to the "mons lost" total versus the best option at that point: Best, Excellent, Good, Inaccuracy, Mistake, Blunder. Your plan's own steps are followed, the AI's moves are its odds.</p></div>`);
+    }).catch(e => toast('Review failed: ' + String(e).slice(0, 60)));
+}
+// clicks for the finder (returns true when handled)
+function solverClick(tg, t) {
+  const so = tg.closest('[data-sopt]');
+  if (so) {
+    const store = solveStore(); const o = solveOpts(); const v = so.dataset.sopt;
+    if (v === 'shift' || v === 'relearn') o[v] = !!so.checked; else { const [k, val] = v.split(':'); o[k] = k === 'box' ? val === '1' : val; }
+    store.opts = o; solveSave(store); renderSolveSlot(t); return true;
+  }
+  const sk = tg.closest('[data-sack]');
+  if (sk) {
+    const store = solveStore(), o = solveOpts(), keys = new Set(o.sacKeys || []);
+    if (keys.has(sk.dataset.sack)) keys.delete(sk.dataset.sack); else keys.add(sk.dataset.sack);
+    o.sacKeys = [...keys]; store.opts = o; solveSave(store); renderSolveSlot(t); return true;
+  }
+  const fx = tg.closest('[data-sfix]');
+  if (fx) {
+    const store = solveStore(), o = Object.assign(solveOpts(), JSON.parse(fx.dataset.sfix));
+    store.opts = o; solveSave(store); if (!fx.dataset.long) mem.solveOpts = true;
+    startSolve(t, fx.dataset.long ? {ms: o.box ? 28000 : 22000} : null); return true;
+  }
+  const act = tg.closest('[data-act]'); const a = act && act.dataset.act;
+  if (a === 'solve') { startSolve(t); return true; }
+  if (a === 'solvelong') { startSolve(t, {ms: solveOpts().box ? 28000 : 22000}); return true; }
+  if (a === 'solveuse') { solveUse(t); return true; }
+  if (a === 'solveopts') { mem.solveOpts = !mem.solveOpts; renderSolveSlot(t); return true; }
+  if (a === 'rateplan') { rateMyPlan(t); return true; }
+  const sp = tg.closest('[data-splan]');
+  if (sp) { const store = solveStore(); if (store.res && store.res[t.n]) { store.res[t.n].pick = +sp.dataset.splan; solveSave(store); } renderSolveSlot(t); return true; }
+  const ss = tg.closest('[data-sst]'); if (ss) { solveStepPop(t, +ss.dataset.sst); return true; }
+  const sg = tg.closest('[data-ssgo]'); if (sg && !sg.disabled) { solveStepPop(t, +sg.dataset.ssgo); return true; }
+  const sa = tg.closest('[data-salts]'); if (sa) { solveAlts(t, +sa.dataset.salts); return true; }
+  const sc = tg.closest('[data-scalc]');
+  if (sc) {
+    const so2 = solveResult(t.n); const P = so2 && so2.res.plans[Math.min(so2.pick || 0, so2.res.plans.length - 1)]; const s = P && P.steps[+sc.dataset.scalc];
+    if (s) { closePeek(); openCalc(s.foe, s.mk || undefined); }
+    return true;
+  }
+  return false;
+}
 // ================= team tab
 function renderTeam() {
   const s = curSave(); const nb = badgesOf(s);
@@ -3145,10 +3575,6 @@ function renderRun() {
   if (mem.compare) h += compareHtml();
   // past runs
   if (st.runs.length) h += `<h2>Past runs</h2><div class="lst">${st.runs.slice().reverse().map(x => { const s2 = runStats(x); const fz = furthest(x); return `<button class="li" data-run="${esc(x.id)}"><div class="grow"><div class="nm">${fmtD(x.start)} · ${esc((x.ended || {}).result || 'Ended')}</div><div class="sub">${fz ? 'Reached ' + esc(fz) + ' · ' : ''}${s2.caught} caught · ${s2.deaths} deaths · ${s2.badges} badges</div></div>${(x.snaps || []).length ? spr(x.snaps[x.snaps.length - 1].party[0][0], 40) : ''}</button>`; }).join('')}</div>`;
-  // sync + backup
-  h += `<h2>Sync and backup</h2><div class="card" id="syncCard"></div>
-    <div class="card" style="margin-top:8px"><p class="sm mut" style="margin:0 0 10px">A backup holds everything: runs, plans, levels, fight notes and your save.</p>
-    <div class="row wrap"><button class="btn" data-act="copyb">Copy backup</button><button class="btn" data-act="pasteb">Paste backup</button></div><div id="bk"></div></div>`;
   $('#v-run').innerHTML = h; if (G) drawLibrary();
   drawSyncCard();
 }
@@ -3230,6 +3656,21 @@ function openEncEdit(m) {
   const e = encOf(m);
   openSheet(esc(MET_NAME[m]), `${encCard({m, again: e && e.s === 'delayed'})}${e ? `<button class="btn" style="margin-top:10px" data-act="encclear" data-m="${esc(m)}">Clear this entry</button>` : ''}`);
 }
+// Settings (gear, top right): light/dark, saving and sync, backup
+function openSettings() {
+  const m = getMode();
+  openSheet('Settings', `<div class="setg">
+    <h3>Appearance</h3>
+    <div class="seg">${[['auto', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => `<button class="${m === v ? 'on' : ''}" data-act="mode" data-v="${v}">${n}</button>`).join('')}</div>
+    <h3>Saving and sync</h3>
+    <div class="card"><div id="setSync">${syncLine()}</div>${typeof Gist !== 'undefined' && Gist.on() ? '<button class="btn sm" style="margin-top:8px" data-act="syncnow">Sync now</button>' : ''}</div>
+    <div class="card" id="syncCard"></div>
+    <h3>Backup</h3>
+    <div class="card"><p class="sm mut" style="margin:0 0 10px">A backup holds everything: runs, plans, levels, fight notes and your save.</p>
+    <div class="row wrap"><button class="btn" data-act="copyb">Copy backup</button><button class="btn" data-act="pasteb">Paste backup</button></div><div id="bk"></div></div>
+  </div>`);
+  drawSyncCard();
+}
 function drawSyncCard() {
   const el = $('#syncCard'); if (!el) return;
   if (Sync.refs) { el.innerHTML = `<b>Sync: Claude account</b><p class="sm mut" style="margin:6px 0 0">This copy runs inside the Claude app and saves to your Claude account automatically. Your home-screen app syncs separately through GitHub.</p>`; return; }
@@ -3259,7 +3700,7 @@ function setTab(t, fromUser) {
 function rerender() {
   if (!D.trainers[st.ti]) st.ti = order()[0];
   const y = window.scrollY; applyTheme(); setTab(st.tab); window.scrollTo({top: y});
-  $('#saveLbl').textContent = st.save ? 'Update .sav' : 'Load .sav';
+  $('#saveBtn').setAttribute('aria-label', st.save ? 'Update save file' : 'Load save file'); $('#saveBtn').title = st.save ? 'Update .sav' : 'Load .sav';
 }
 
 async function loadSav(file) {
@@ -3305,7 +3746,7 @@ async function loadSav(file) {
     st.placed = true; mem.showTrainer = false;
     r.upd = ts;
     touchSave(); touchState();
-    $('#saveLbl').textContent = 'Update .sav';
+    $('#saveBtn').title = 'Update .sav';
     const bits = [`${s.party.length} in party, ${s.boxes.reduce((a, b) => a + b.mons.length, 0)} boxed`, `${badgesOf(s)} badges`];
     if (nEnc) bits.push(`${nEnc} encounter${nEnc > 1 ? 's' : ''} logged`); if (nBeat) bits.push(`${nBeat} trainers ticked off`); if (nDead) bits.push(`${nDead} new in the graveyard`);
     toast('Save loaded: ' + bits.join(' · '), 4500);
@@ -3316,7 +3757,7 @@ async function loadSav(file) {
 function bind() {
   $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { setTab(b.dataset.tab, true); window.scrollTo({top: 0}); } });
   $('#saveBtn').addEventListener('click', () => $('#savInput').click());
-  $('#syncBtn').addEventListener('click', syncHelp);
+  $('#setBtn').addEventListener('click', openSettings);
   $('#savInput').addEventListener('change', e => { const f = e.target.files[0]; if (f) loadSav(f); e.target.value = ''; });
   document.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
@@ -3336,6 +3777,8 @@ function bind() {
     if (mem.lpFired) { mem.lpFired = false; if (Date.now() - (mem.lpUp || 0) < 450) { e.preventDefault(); return; } }
     if (tg.closest('[data-peekx]')) { if (Date.now() - (mem.peekAt || 0) > 350) closePeek(); return; }
     if (learnClick(e)) return;
+    // plan finder (solver) controls, on the Plans tab and in its popups
+    if (tg.closest('#solvSlot, .spop, [data-act="rateplan"]') && solverClick(tg, D.trainers[st.ti])) return;
     // a battle-plan step: tap for its full detail in a popup
     const sx = tg.closest('[data-sx]');
     if (sx && !tg.closest('button:not([data-sx]), input, select')) { stepPop(+sx.dataset.sx); return; }
@@ -3344,7 +3787,8 @@ function bind() {
     if (spc) {
       const t = mem.calc ? mem.calc.t : D.trainers[st.ti], s = ((st.plans[t.n] || {}).steps || [])[+spc.dataset.spcalc]; closePeek(); if (!s) return;
       const y = stepMon(s), inf = simPlan(t, (st.plans[t.n] || {}).steps || [])[+spc.dataset.spcalc];
-      const lvAt = y && inf && inf.lv && inf.lv !== fightLv(y, t) ? {k: y.k, j: s.foe, lv: inf.lv} : null;
+      // the calc opens at this step: the plan's level for it, and any stat drops it has by then
+      const lvAt = y && inf ? {k: y.k, j: s.foe, lv: inf.lv && inf.lv !== fightLv(y, t) ? inf.lv : null, drops: inf.drops || null} : null;
       if (mem.calc) { if (y) { mem.calc.k = y.k; st.active = y.k; } if (s.foe != null) { mem.calc.j = s.foe; st.calcOpen = {n: t.n, j: s.foe}; } mem.calc.lvAt = lvAt; touchState(); drawCalc(); $('#sheetPn').scrollTop = 0; }
       else { openCalc(s.foe, y ? y.k : undefined); if (mem.calc && lvAt) { mem.calc.lvAt = lvAt; drawCalc(); } }
       return;
@@ -3437,7 +3881,63 @@ function bind() {
     ['pointerup', 'pointercancel', 'pointermove'].forEach(t => document.addEventListener(t, end));
     lpT = setTimeout(() => { fired = true; mem.lpFired = true; mem.lpUp = Date.now() + 5000; el.classList.remove('lp'); if (navigator.vibrate) navigator.vibrate(12); act(); }, 480);
   });
-  document.addEventListener('contextmenu', e => { if (e.target.closest(LP_SEL)) e.preventDefault(); });
+  document.addEventListener('contextmenu', e => { if (e.target.closest(LP_SEL) || e.target.closest('[data-dragi]')) e.preventDefault(); });
+  // hold a plan step to pick it up, slide it up or down, let go to drop it (Plans tab, calc and plan editor)
+  let dg = null;
+  const dragItems = box => [...box.children].filter(e => e.matches('[data-dragi]'));
+  const scrollerOf = el => { for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) { const o = getComputedStyle(e).overflowY; if ((o === 'auto' || o === 'scroll') && e.scrollHeight > e.clientHeight + 2) return e; } return null; };
+  document.addEventListener('pointerdown', e => {
+    if (e.button > 0 || dg) return;
+    const it = e.target.closest('[data-dragi]'); if (!it || e.target.closest('input, textarea, select, a, .pdx, .ctl, [data-pk], .btn')) return;
+    const box = it.parentElement; if (!box || !box.matches('[data-drag]')) return;
+    const sx = e.clientX, sy = e.clientY;
+    const stop = () => { clearTimeout(tm0); document.removeEventListener('pointermove', pm); document.removeEventListener('pointerup', stop); document.removeEventListener('pointercancel', stop); };
+    const pm = ev => { if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 10) stop(); };
+    const tm0 = setTimeout(() => { stop(); dragStart(it, box, sy); }, 420);
+    document.addEventListener('pointermove', pm); document.addEventListener('pointerup', stop); document.addEventListener('pointercancel', stop);
+  });
+  const dragTouch = ev => { if (!dg) return; ev.preventDefault(); const t0 = ev.touches[0]; if (t0) dragAt(t0.clientY); };
+  const dragMove = ev => { if (dg) dragAt(ev.clientY); };
+  function dragStart(it, box, y) {
+    if (navigator.vibrate) navigator.vibrate(15);
+    mem.lpFired = true; mem.lpUp = Date.now() + 60000;   // the tap that ends the drag doesn't open the step
+    dg = {it, box, off: y - it.getBoundingClientRect().top, y, sc: scrollerOf(box)};
+    it.classList.add('dragging'); box.classList.add('dragbox');
+    document.addEventListener('touchmove', dragTouch, {passive: false});
+    document.addEventListener('pointermove', dragMove); document.addEventListener('pointerup', dragDrop); document.addEventListener('pointercancel', dragDrop);
+    const loop = () => {
+      if (!dg) return;
+      // near the top or bottom edge: scroll so you can drag past what's on screen
+      const top = dg.sc ? dg.sc.getBoundingClientRect().top : 0, bot = dg.sc ? dg.sc.getBoundingClientRect().bottom : innerHeight;
+      const v = dg.y < top + 70 ? -Math.ceil((top + 70 - dg.y) / 6) : dg.y > bot - 90 ? Math.ceil((dg.y - bot + 90) / 6) : 0;
+      if (v) { if (dg.sc) dg.sc.scrollTop += v; else window.scrollBy(0, v); dragAt(dg.y); }
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+  function dragAt(y) {
+    dg.y = y;
+    const it = dg.it, want = y - dg.off;
+    it.style.transform = '';
+    let sib;
+    while ((sib = it.previousElementSibling) && sib.matches('[data-dragi]') && want < sib.getBoundingClientRect().top + sib.offsetHeight / 2) dg.box.insertBefore(it, sib);
+    while ((sib = it.nextElementSibling) && sib.matches('[data-dragi]') && want + it.offsetHeight > sib.getBoundingClientRect().top + sib.offsetHeight / 2) dg.box.insertBefore(sib, it);
+    it.style.transform = `translateY(${want - it.getBoundingClientRect().top}px)`;
+  }
+  function dragDrop() {
+    if (!dg) return;
+    const {it, box} = dg; dg = null;
+    document.removeEventListener('touchmove', dragTouch, {passive: false});
+    document.removeEventListener('pointermove', dragMove); document.removeEventListener('pointerup', dragDrop); document.removeEventListener('pointercancel', dragDrop);
+    it.style.transform = ''; it.classList.remove('dragging'); box.classList.remove('dragbox'); mem.lpUp = Date.now();
+    const order = dragItems(box).map(e => +e.dataset.dragi);
+    if (order.every((v, i) => !i || order[i - 1] < v)) return;
+    if (box.dragCb) { box.dragCb(order); return; }
+    const t = D.trainers[TIDX[box.dataset.drag]], p = t && st.plans[t.n]; if (!p) return;
+    p.steps = reorderSteps(p.steps, order); savePlanObj(t, p);
+    if (box.closest('#cplan')) drawCalc(true); else renderBattle();
+    toast('Step moved', 1000);
+  }
   document.addEventListener('input', e => {
     const tg = e.target;
     if (tg.id === 'dq') { st.dexQ = tg.value; saveLocal(); drawDex(); return; }
@@ -3476,6 +3976,8 @@ function onAct(act, a) {
   else if (act === 'plan') openPlan();
   else if (act === 'pickme') openMePicker();
   else if (act === 'load') $('#savInput').click();
+  else if (act === 'mode') { try { localStorage.setItem(MODE_KEY, a.dataset.v); } catch (e) {} applyMode(a.dataset.v); applyTheme(); openSettings(); }
+  else if (act === 'syncnow') { Gist.syncNow(true); }
   else if (act === 'beat') beatToggle();
   else if (act === 'lastbeat') jumpLastBeaten();
   else if (act === 'resetparty') { st.partyOver = []; touchState(); rerender(); toast('Party back to your save'); }
@@ -3552,7 +4054,7 @@ async function boot() {
   L = window.EKLogic; SAVP = window.EKSav.make(D.sav);
   indexData();
   migrate();
-  if (st.save) $('#saveLbl').textContent = 'Update .sav';
+  if (st.save) $('#saveBtn').title = 'Update .sav';
   if (!D.trainers[st.ti]) st.ti = order()[0];
   if (!st.placed && !st.save && !st.upd) {
     st.ti = order()[0];
