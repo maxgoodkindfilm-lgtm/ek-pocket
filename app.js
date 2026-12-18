@@ -3677,7 +3677,7 @@ function drawSyncCard() {
   if (!Gist.available()) { el.innerHTML = `<b>Sync</b><p class="sm mut" style="margin:6px 0 0">Saved on this device.</p>`; return; }
   if (!Gist.on()) {
     el.innerHTML = `<b>Sync your iPhone and iPad</b>
-      <ol class="sm steps2"><li>Open <a href="https://github.com/settings/tokens/new?scopes=gist&description=EK%20Pocket" target="_blank" rel="noopener">this GitHub page</a> (it opens with the right box ticked). Set Expiration to <b>No expiration</b>, then tap <b>Generate token</b> at the bottom.</li><li>Copy the token (starts with ghp_) and paste it below.</li><li>Do the same on your other device. You can paste the same token there.</li></ol>
+      <ol class="sm steps2"><li>Open <a href="https://github.com/settings/tokens/new?scopes=gist&description=Nuztaculus" target="_blank" rel="noopener">this GitHub page</a> (it opens with the right box ticked). Set Expiration to <b>No expiration</b>, then tap <b>Generate token</b> at the bottom.</li><li>Copy the token (starts with ghp_) and paste it below.</li><li>Do the same on your other device. You can paste the same token there.</li></ol>
       <div class="row"><input type="password" id="gtok" placeholder="ghp_…" autocomplete="off" autocapitalize="off" autocorrect="off"><button class="btn pri" data-act="gconnect">Connect</button></div>
       ${Gist.err ? `<p class="sm" style="color:var(--red)">${esc(Gist.err)}</p>` : ''}
       <p class="sm mut">The token only lets the app read and write your private gists. Everything stays on your devices as well.</p>`;
@@ -4024,7 +4024,7 @@ function onAct(act, a) {
       } else throw 0;
       st.upd = Date.now(); st.saveUpd = Date.now(); writeLocalNow(); Sync.mark('state'); Sync.mark('save'); for (const n of Object.keys(st.plans)) Sync.mark('plan', n); Gist.changed();
       rerender(); toast('Backup restored');
-    } catch (err) { toast("That doesn't look like an EK Pocket backup"); }
+    } catch (err) { toast("That doesn't look like a Nuztaculus backup"); }
   }
 }
 
