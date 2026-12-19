@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>EK Pocket</title>
 <meta name="claude:search" content="EK Pocket is a phone-first companion app for an Emerald Kaizo nuzlocke. It steps through every trainer in game order with full teams, predicts which Pokémon the AI sends in next, runs quick damage calcs, stores battle plans, and reads a Gen 3 save file to show the party and boxes. It looks like a native mobile app with an emerald header, Pokémon sprites and type-coloured move chips; similar to a damage calculator and a Pokédex in one.">
 <meta name="theme-color" content="#08372a">
@@ -375,6 +375,11 @@ input[type=range]{width:100%;accent-color:var(--em);height:28px}
 #setBtn .sdot{position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:var(--red);display:none}#setBtn.warn .sdot{display:block}
 #setSync b{color:var(--ink)}#setSync .sdot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mut);vertical-align:1px}
 .setg{display:grid;gap:10px}
+html{touch-action:manipulation;-webkit-text-size-adjust:100%}
+.stagebar{display:flex;align-items:center;gap:6px;margin:0 0 10px;padding:8px;border-radius:12px;background:color-mix(in srgb,var(--em) 12%,var(--card));box-shadow:inset 0 0 0 2px var(--em)}
+.stagebar .grow{display:flex;flex-direction:column;min-width:0}.stagebar b{font-size:14px}.stagebar span{font-size:13.5px;font-weight:700}.stagebar small{font-size:11.5px;color:var(--mut)}
+.stagebar .stbtns{display:flex;flex-direction:column;align-items:center;gap:2px}
+.pst.here{box-shadow:inset 0 0 0 2px var(--em);border-radius:12px;background:color-mix(in srgb,var(--em) 8%,var(--card))}
 .shist .shp{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px}.shist .shp span{display:flex;flex-direction:column;align-items:center;font-size:10.5px;font-weight:700;color:var(--mut)}
 [data-restore].arm{background:var(--red);color:#fff}
 /* Lab */
