@@ -2033,32 +2033,33 @@ function drawCalc(resultsOnly) {
   const b = bat(t), ff = b.f; let ms = b.me[x.k] || {}, fs = b.foe[c.j] || {};
   // opened from a plan step: use the level the plan has this mon at by then (gym leader exp)
   if (c.lvAt && (c.lvAt.k !== x.k || c.lvAt.j !== c.j)) c.lvAt = null;
-  let meO, foeO, ps, pd, usePs;
-  if (stg) {
-    // the fight exactly as the plan has it before this step
-    const inf = stg.inf;
-    meO = meInput(x, t, {level: inf.lv}); meO.boosts = addB(addB({}, inf.drops && inf.drops.b), inf.manB0 || {});
-    if (inf.myS0 != null) meO.status = inf.myS0; meO.curHP = Math.max(1, inf.hx0[0]); if (inf.gone0.me) meO.item = '';
-    foeO = foeInput(foeSet, t, c.j); foeO.curHP = Math.max(1, inf.hf0[1]); delete foeO.hpPct; foeO.boosts = inf.foeB0 || {}; foeO.status = inf.foeS0 != null ? inf.foeS0 : ''; if (inf.gone0.foe) foeO.item = '';
-    ms = {b: inf.manB0 || undefined, st: inf.myS0}; fs = {b: inf.foeB0 || undefined, st: inf.foeS0};
-    ps = {}; pd = inf.drops; usePs = false;
-  } else {
-  meO = meInput(x, t, c.lvAt && c.lvAt.lv ? {level: c.lvAt.lv} : {});
-  // the calc follows the plan: stat drops, HP after the plan's hits (worst case for you) and berries already eaten
-  ps = planState(t, x, c.j, c.lvAt); pd = ps.drops; if (pd) meO.boosts = addB(meO.boosts, pd.b);
-  usePs = !c.noPlanHP && (ps.my || ps.foe);
-  foeO = foeInput(foeSet, t, c.j);
-  if (usePs && ps.my) { meO.curHP = Math.max(1, ps.my[0]); }
-  if (usePs && ps.foe) { foeO.curHP = Math.max(1, ps.foe[1]); delete foeO.hpPct; }
-  if (ps.myGone) meO.item = ''; if (ps.foeGone) foeO.item = '';
-  }
+  // the plan's view of this matchup (at the step you tapped, or where the plan ends): HP, boosts with sources, status, field
+  const V = planView(t, x, c.j, stg);
+  let meO = meInput(x, t, stg ? {level: stg.inf.lv} : c.lvAt && c.lvAt.lv ? {level: c.lvAt.lv} : {}), foeO = foeInput(foeSet, t, c.j);
+  const usePs = stg || (!c.noPlanHP && (V.my || V.foe)), ps = V, pd = V.meB ? {b: V.meB.b, why: []} : null;
+  // live tweaks you made in the calc (outside a step) sit on top of the plan
+  const manMe = stg ? {} : ms.b || {}, manFoe = stg ? {} : fs.b || {};
+  meO.boosts = addB((V.meB || {}).b || {}, manMe); foeO.boosts = addB((V.foeB || {}).b || {}, manFoe);
+  if (stg || ms.st == null) { if (V.myS != null) meO.status = V.myS; } if (stg || fs.st == null) foeO.status = V.foeS || (stg ? '' : foeO.status || '');
+  if (usePs && V.my) meO.curHP = Math.max(1, V.my[0]);
+  if (usePs && V.foe) { foeO.curHP = Math.max(1, V.foe[1]); delete foeO.hpPct; }
+  if (V.myGone) meO.item = ''; if (V.foeGone) foeO.item = '';
+  // what the boost steppers and chips show: the total in play, and where each part came from
+  ms = Object.assign({}, ms, {b: meO.boosts, st: meO.status}); fs = Object.assign({}, fs, {b: foeO.boosts, st: foeO.status});
+  const srcMe = JSON.parse(JSON.stringify((V.meB || {}).src || {})), srcFoe = JSON.parse(JSON.stringify((V.foeB || {}).src || {}));
+  for (const [k, v] of Object.entries(manMe)) (srcMe[k] = srcMe[k] || []).push(`${v > 0 ? '+' : '−'}${Math.abs(v)} set by you in the calc`);
+  for (const [k, v] of Object.entries(manFoe)) (srcFoe[k] = srcFoe[k] || []).push(`${v > 0 ? '+' : '−'}${Math.abs(v)} set by you in the calc`);
+  c.bsrc = {me: srcMe, foe: srcFoe};
   const meMax = L.mkMon(Object.assign({}, meO, {curHP: undefined})).maxHP();
   const meHP = Math.min(meMax, meO.curHP != null ? meO.curHP : meMax);
   const foeMax = L.mkMon(foeInput(foeSet)).maxHP();
   const foeHP = Math.min(foeMax, foeO.curHP != null ? foeO.curHP : foeMax);
-  const psTxt = [ps.foe && usePs ? `${t.m[c.j].s} on ${ps.foe[1]}/${foeMax} (your min rolls${ps.foe[0] !== ps.foe[1] ? `, ${ps.foe[0]} on your max` : ''})` : '',
+  const psTxt = stg ? [] : [ps.foe && usePs ? `${t.m[c.j].s} on ${ps.foe[1]}/${foeMax} (your min rolls${ps.foe[0] !== ps.foe[1] ? `, ${ps.foe[0]} on your max` : ''})` : '',
     ps.my && usePs ? `${label(x.m)} on ${ps.my[0]}/${meMax} (their max rolls)` : '', ps.foeGone ? `their ${ps.foeGone} is used` : '', ps.myGone ? `your ${ps.myGone} is used` : ''].filter(Boolean);
-  const f = fieldOf(t);
+  // weather and screens: what you set by hand wins, then the plan's, then the trainer's default
+  const f = fieldOf(t), pf = V.field;
+  if (pf && (stg || ff.weather == null)) f.weather = pf.weather || '';
+  if (pf) for (const k of ['myRef', 'myLS', 'foeRef', 'foeLS']) if (stg || ff[k] == null) f[k] = !!pf[k];
   let r;
   try { r = L.run(meO, foeO, f); } catch (e) { $('#cb').innerHTML = `<div class="empty">Calc error: ${esc(e.message)}</div>`; return; }
   const rows = (arr, mine) => arr.map(z => {
@@ -2086,9 +2087,9 @@ function drawCalc(resultsOnly) {
     nxl = nx && !dd.has(nx.idx) && nx.idx !== c.j ? `<button class="nxc" data-gofoe="${nx.idx}"><span class="mut">If you KO ${esc(foeSet.s)} →</span>${spr(t.m[nx.idx].s, 28)}<b>${esc(t.m[nx.idx].s)}</b><span class="mut">comes in${nx.move ? ` for its ${esc(nx.move)}` : ''}</span><span class="go">›</span></button>`
       : `<div class="nxc"><span class="mut">${left ? `If you KO ${esc(foeSet.s)} → ${left} left` : `${esc(foeSet.s)} is their last mon`}</span></div>`;
   }
-  const results = `${pd ? `<p class="pdrop"><b>${esc(label(x.m))}: ${fmtB(pd.b)}</b> <span>from ${esc(pd.why.join(', '))}. In these numbers until it switches out.</span></p>` : ''}${psTxt.length || (c.noPlanHP && (ps.my || ps.foe)) ? `<p class="pdrop php"><b>${ps.step ? 'At this step' : 'Where the plan leaves it'}:</b> <span>${c.noPlanHP ? 'using your own HP numbers' : esc(psTxt.join(' · '))}.</span> <button class="lnk" data-planhp>${c.noPlanHP ? 'Use the plan' : 'Use my own HP'}</button></p>` : ''}<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>${nxl}
+  const results = `${psTxt.length || (c.noPlanHP && (ps.my || ps.foe)) ? `<p class="pdrop php"><b>${ps.step ? 'At this step' : 'Where the plan leaves it'}:</b> <span>${c.noPlanHP ? 'using your own HP numbers' : esc(psTxt.join(' · '))}.</span> <button class="lnk" data-planhp>${c.noPlanHP ? 'Use the plan' : 'Use my own HP'}</button></p>` : ''}<div class="spd c ${sp[0]}"><span>${sp[1]}</span><small>${r.sMe} vs ${r.sFoe}</small></div>${nxl}
     <div class="rh">You → ${esc(foeSet.s)}</div><div class="res c">${rows(r.mine, true)}</div>
-    <div class="rh">${esc(foeSet.s)} → you <span class="lg"><b class="kr">kills</b> <b class="ky">crit kills</b></span></div><div class="res c">${rows(r.theirs, false)}</div>`;
+    <div class="rh">${esc(foeSet.s)} → you</div><div class="res c">${rows(r.theirs, false)}</div>`;
   if (resultsOnly) { $('#cres').innerHTML = results; drawCalcPlan(); return; }
   const lv = meO.level, cap = leaderCap(t);
   const lvNote = c.lvAt && c.lvAt.lv ? `plan level at this step` : cap && lv === cap ? `cap · 1 exp from ${cap + 1}` : lv !== x.m.level ? `save Lv ${x.m.level}` : '';
@@ -2099,33 +2100,42 @@ function drawCalc(resultsOnly) {
   const boosts = ['atk', 'def', 'spa', 'spd', 'spe'].map(k => `<span>${STATN[STATK.indexOf(k)]}</span>
     <div class="stp" data-b="me:${k}"><button data-d="-1">−</button><b>${bv(ms, k)}</b><button data-d="1">+</button></div>
     <div class="stp" data-b="foe:${k}"><button data-d="-1">−</button><b>${bv(fs, k)}</b><button data-d="1">+</button></div>`).join('');
-  const wNow = ff.weather != null ? ff.weather : (t.w || '');
+  const wNow = f.weather || '';
   const anyMods = (ms.b && Object.keys(ms.b).length) || (fs.b && Object.keys(fs.b).length) || ms.st != null || fs.st || ff.myRef || ff.myLS || ff.foeRef || ff.foeLS || ff.weather != null;
   const stTitle = stg ? (stg.s.kind === 'foe' ? `${t.m[stg.s.foe].s} uses ${stg.s.mv}` : stg.s.kind === 'switch' ? `Switch to ${label(x.m)}` : `${label(x.m)} uses ${stg.s.mv}`) : '';
   const stageBar = stg ? `<div class="stagebar"><button class="sb" data-stage="${stg.prev != null ? stg.prev : ''}" ${stg.prev == null ? 'disabled' : ''} aria-label="Previous step">‹</button>
     <div class="grow"><b>Step ${stg.n} of ${stg.of}</b><span>${esc(stTitle)}</span><small>Before this step, worst case. Changes here carry through the rest of the plan.</small></div>
     <button class="sb" data-stage="${stg.next != null ? stg.next : ''}" ${stg.next == null ? 'disabled' : ''} aria-label="Next step">›</button>
     <div class="stbtns"><button class="btn sm" data-stage="end">End</button><button class="lnk" data-stagepop="${stg.i}">Details</button></div></div>` : '';
-  $('#cb').innerHTML = `${stageBar}<div class="vs2 c">
+  // boosts, drops, status and screens in play, inside each mon's box; tap one to see where it came from
+  const chipsOf = (side, o, stt) => {
+    const out = Object.entries(o || {}).filter(([, v]) => v).map(([k, v]) => `<button class="bch ${v < 0 ? 'neg' : 'pos'}" data-bsrc="${side}:${k}">${STATN[STATK.indexOf(k)]} ${v > 0 ? '+' : '−'}${Math.abs(v)}</button>`);
+    if (stt) out.push(`<span class="bch st">${esc(ST_NAME[stt] || stt)}</span>`);
+    const scr = side === 'me' ? [['myRef', 'Reflect'], ['myLS', 'Light Screen']] : [['foeRef', 'Reflect'], ['foeLS', 'Light Screen']];
+    for (const [k, n] of scr) if (f[k]) out.push(`<span class="bch scr">${n}${V.field && V.field[k] > 0 && V.field[k] < 99 ? ` ${V.field[k]}t` : ''}</span>`);
+    return out.length ? `<div class="bchs">${out.join('')}</div>` : '';
+  };
+  const hpMini = (v, mx) => { const p = Math.max(0, Math.min(100, 100 * v / mx)); return `<div class="hpm"><i class="hb-${p > 50 ? 'g' : p > 20 ? 'y' : 'r'}" style="width:${p}%"></i></div>`; };
+  const wx = f.weather ? `<div class="fldr"><span class="bch wx">${esc(f.weather === 'Sand' ? 'Sandstorm' : f.weather)}${V.field && V.field.weather === f.weather && V.field.wt > 0 && V.field.wt < 99 ? ` · ${V.field.wt} turn${V.field.wt === 1 ? '' : 's'} left` : ''}</span></div>` : '';
+  $('#cb').innerHTML = `${stageBar}<div class="cgrid"><div class="cmain"><div class="vs2 c">
     <div class="side2"><button class="whob" data-pick="me" aria-label="Change your mon">${spr(x.m.species, 34)}<span class="wn">${esc(label(x.m))}</span><span class="wc">▾</span></button>
       <div class="lvr"><span class="mut">Lv</span><button class="sb" data-lvd="-1" aria-label="Level down" ${cap && lv <= cap && !c.lvAt ? 'disabled' : ''}>−</button><input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}" aria-label="Level"><button class="sb" data-lvd="1" aria-label="Level up">+</button></div>
       ${lvNote ? `<div class="mut sm2">${lvNote}</div>` : ''}
       <div class="iar"><button class="ia it mine${x.m.itemFrom != null ? ' chg' : ''}" data-myitem="${esc(x.k)}" aria-label="Change held item">${x.m.item ? '◆ ' + esc(x.m.item) : '＋ Item'}</button>${chipIA('ab', x.m.ability)}</div>
-      <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cMeHP" type="number" inputmode="numeric" min="1" max="${meMax}" value="${meHP}" aria-label="Your HP"><span class="mut">/ ${meMax}</span><button class="sb w" data-full="me">Full</button></div></div>
+      <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cMeHP" type="number" inputmode="numeric" min="1" max="${meMax}" value="${meHP}" aria-label="Your HP"><span class="mut">/ ${meMax}</span><button class="sb w" data-full="me">Full</button></div>${hpMini(meHP, meMax)}${chipsOf('me', meO.boosts, meO.status)}</div>
     <div class="side2"><div class="whorow"><button class="whob" data-pick="foe" aria-label="Change their mon">${spr(foeSet.s, 34)}<span class="wn">${esc(foeSet.s)} <span class="mut">${foeSet.l}</span></span><span class="wc">▾</span></button><button class="kobtn${(st.fainted[t.n] || []).includes(c.j) ? ' on' : ''}" data-cko aria-label="${(st.fainted[t.n] || []).includes(c.j) ? 'Undo faint' : 'Mark fainted'}">${(st.fainted[t.n] || []).includes(c.j) ? '✕' : SKULL}</button></div>
       <div class="iar">${chipIA('it', foeSet.i)}${chipIA('ab', foeSet.a)}</div>
-      <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cFoeHP" type="number" inputmode="numeric" min="1" max="${foeMax}" value="${foeHP}" aria-label="Their HP"><span class="mut">/ ${foeMax}</span><button class="sb w" data-full="foe">Full</button></div></div></div>
+      <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cFoeHP" type="number" inputmode="numeric" min="1" max="${foeMax}" value="${foeHP}" aria-label="Their HP"><span class="mut">/ ${foeMax}</span><button class="sb w" data-full="foe">Full</button></div>${hpMini(foeHP, foeMax)}${chipsOf('foe', foeO.boosts, foeO.status)}</div></div>${wx}
     <div id="cinfo"></div>
     <div id="cres">${results}</div>
-    <div class="cplan" id="cplan"></div>
     <details class="mods" ${anyMods ? 'open' : ''}><summary>Boosts, status & field <span class="mut">▾</span></summary>
       <div class="bst"><span></span><b style="font-size:13px">You</b><b style="font-size:13px">Them</b>${boosts}</div>
       <label class="f">Your status</label>${stat('me', meSt)}
       <label class="f">Their status</label>${stat('foe', fs.st || '')}
       <label class="f">Weather</label><div class="seg" data-w>${['', 'Sun', 'Rain', 'Sand', 'Hail'].map(w => `<button class="${w === wNow ? 'on' : ''}" data-v="${w}">${w || 'Clear'}</button>`).join('')}</div>
-      <label class="f">Screens</label><div class="seg" data-scr>${[['myRef', 'Your Reflect'], ['myLS', 'Your Light Screen'], ['foeRef', 'Their Reflect'], ['foeLS', 'Their Light Screen']].map(([k, n]) => `<button class="${ff[k] ? 'on' : ''}" data-v="${k}">${n}</button>`).join('')}</div>
-      <p class="mut" style="font-size:12.5px">Badge boosts for this point in the game are applied automatically (${esc(BADGE_TXT[t.b])}). HP, boosts and status are remembered for this fight; “Reset fight” on the trainer page clears them.</p>
-    </details>`;
+      <label class="f">Screens</label><div class="seg" data-scr>${[['myRef', 'Your Reflect'], ['myLS', 'Your Light Screen'], ['foeRef', 'Their Reflect'], ['foeLS', 'Their Light Screen']].map(([k, n]) => `<button class="${f[k] ? 'on' : ''}" data-v="${k}">${n}</button>`).join('')}</div>
+      <p class="mut" style="font-size:12.5px">Badge boosts for this point in the game are applied automatically (${esc(BADGE_TXT[t.b])}). ${stg ? 'At a step, what you set here is saved on that step and carries through the rest of the plan.' : 'The numbers above include the plan (boosts, drops, status, weather); what you set here goes on top. “Reset fight” on the trainer page clears your own settings.'}</p>
+    </details></div><div class="cplan" id="cplan"></div></div>`;
   drawCalcPlan(); drawInfo();
 }
 function chipIA(kind, name) {
@@ -2135,6 +2145,11 @@ function chipIA(kind, name) {
 function drawInfo() {
   const el = $('#cinfo'), c = mem.calc; if (!el || !c) return;
   const i = c.info; if (!i) { el.innerHTML = ''; return; }
+  if (i.kind === 'bsrc') {
+    const [side, k] = i.name.split(':'), list = ((c.bsrc || {})[side] || {})[k] || [];
+    el.innerHTML = `<div class="infob"><div class="ih"><span class="mut">${side === 'me' ? 'Your' : 'Their'} ${STATN[STATK.indexOf(k)]}</span><b>Where it came from</b><button class="pdx" data-iax aria-label="Close">×</button></div>${list.length ? list.map(x => `<p>${esc(x)}</p>`).join('') : '<p class="mut">Set by the fight state.</p>'}<p class="mut sm2">Boosts and drops last until that mon switches out.</p></div>`;
+    return;
+  }
   const v = infoFor(i.kind, i.name);
   el.innerHTML = `<div class="infob"><div class="ih"><span class="mut">${v.kind}</span><b>${esc(v.title)}</b><button class="pdx" data-iax aria-label="Close">×</button></div><p>${esc(v.d)}</p>${v.ek.map(x => `<p class="ek"><span>EK</span>${esc(x)}</p>`).join('')}</div>`;
 }
@@ -2143,10 +2158,12 @@ function calcEvents(e) {
   const tg = e.target, t = c.t;
   const pk = tg.closest('[data-pick]');
   if (pk) {
-    if (pk.dataset.pick === 'me') openMonPick('Your mon', myPickItems(calcMe().k), k => { c.at = null; c.k = k; st.active = k; touchState(); drawCalc(); });
+    if (pk.dataset.pick === 'me') openMonPick('Your mon', myPickItems(calcMe().k), k => { c.at = null; c.info = null; c.k = k; st.active = k; touchState(); drawCalc(); });
     else { const dd = new Set(st.fainted[t.n] || []); openMonPick(`${t.n.replace(/ @ .*$/, '')}'s team`, t.m.map((m, i) => ({id: String(i), sp: m.s, name: m.s, sub: `Lv${m.l}`, on: i === c.j, dim: dd.has(i)})), v => { c.at = null; c.j = +v; st.calcOpen = {n: t.n, j: c.j}; touchState(); drawCalc(); }); }
     return true;
   }
+  const bsr = tg.closest('[data-bsrc]');
+  if (bsr) { const same = c.info && c.info.kind === 'bsrc' && c.info.name === bsr.dataset.bsrc; c.info = same ? null : {kind: 'bsrc', name: bsr.dataset.bsrc}; drawInfo(); return true; }
   const ia = tg.closest('[data-ia]');
   if (ia) { const same = c.info && c.info.kind === ia.dataset.ia && c.info.name === ia.dataset.n; c.info = same ? null : {kind: ia.dataset.ia, name: ia.dataset.n}; drawInfo(); return true; }
   if (tg.closest('[data-iax]')) { c.info = null; drawInfo(); return true; }
@@ -2201,7 +2218,10 @@ function calcEvents(e) {
     c.lvAt = null; c.noPlanHP = false;
     if (sw) addStep(t, {kind: 'switch', foe: c.j, me: label(x.m), mk: x.k, txt: ''});
     addStep(t, {kind: 'move', foe: c.j, me: label(x.m), mk: x.k, mv: ad.dataset.addmv, txt: ''});
-    toast(sw ? `Added: switch ${label(last.m)} → ${label(x.m)}, then ${shortMv(ad.dataset.addmv)}` : `Added to plan: ${label(x.m)} · ${shortMv(ad.dataset.addmv)}`, 2000); drawCalc(); return true;
+    const nxt = planNextFoe(t, c.j);
+    if (nxt != null) { const from = t.m[c.j].s; c.j = nxt; st.calcOpen = {n: t.n, j: c.j}; touchState(); toast(`${from} goes down in the plan. ${t.m[c.j].s} comes in next.`, 2400); }
+    else toast(sw ? `Added: switch ${label(last.m)} → ${label(x.m)}, then ${shortMv(ad.dataset.addmv)}` : `Added to plan: ${label(x.m)} · ${shortMv(ad.dataset.addmv)}`, 2000);
+    c.info = null; drawCalc(); return true;
   }
   const sw = tg.closest('[data-addsw]');
   if (sw) {
@@ -2240,7 +2260,7 @@ function calcEvents(e) {
     const [side, k] = b.parentElement.dataset.b.split(':');
     if (c.at) {
       const E = calcEdit(t, c, side); if (!E.stg) return true;
-      const base = (side === 'me' ? E.stg.inf.manB0 : E.stg.inf.foeB0) || {}, o2 = Object.assign({}, base, E.o.b || {});
+      const base = ((side === 'me' ? E.stg.inf.meB0 : E.stg.inf.foeB0) || {}).b || {}, o2 = Object.assign({}, base, E.o.b || {});
       o2[k] = Math.max(-6, Math.min(6, (o2[k] || 0) + +b.dataset.d)); if (!o2[k]) delete o2[k];
       E.o.b = o2; E.save(); drawCalc(); return true;
     }
@@ -2248,13 +2268,17 @@ function calcEvents(e) {
     const o = s.b || (s.b = {});
     o[k] = Math.max(-6, Math.min(6, (o[k] || 0) + +b.dataset.d)); if (!o[k]) delete o[k];
     if (!Object.keys(o).length) delete s.b;
-    b.parentElement.querySelector('b').textContent = o[k] ? (o[k] > 0 ? '+' : '') + o[k] : 0;
-    touchState(); drawCalc(true); return true;
+    touchState(); drawCalc(); return true;
   }
   const sg = tg.closest('.seg button');
   if (sg) {
     const seg = sg.parentElement, bf = bat(t, true).f;
     if (c.at && (seg.dataset.st === 'me' || seg.dataset.st === 'foe')) { const E = calcEdit(t, c, seg.dataset.st); E.o.st = sg.dataset.v || ''; E.save(); drawCalc(); return true; }
+    if (c.at && (seg.hasAttribute('data-w') || seg.hasAttribute('data-scr'))) {
+      const E = calcEdit(t, c, 'field'), F0 = (calcStage(c) || {inf: {}}).inf.field0 || {};
+      if (seg.hasAttribute('data-w')) E.o.weather = sg.dataset.v; else { const k = sg.dataset.v, cur = E.o[k] != null ? E.o[k] : F0[k] > 0; E.o[k] = !cur; }
+      E.save(); drawCalc(); return true;
+    }
     if (seg.dataset.st === 'me') sideState(t, 'me', calcMe().k).st = sg.dataset.v;
     else if (seg.dataset.st === 'foe') { const s = sideState(t, 'foe', c.j); if (sg.dataset.v) s.st = sg.dataset.v; else delete s.st; }
     else if (seg.hasAttribute('data-w')) { if (sg.dataset.v === (t.w || '')) delete bf.weather; else bf.weather = sg.dataset.v; }
@@ -2300,44 +2324,78 @@ const FOE_DROPS = {'Rock Tomb': {spe: -1}, 'Icy Wind': {spe: -1}, 'Mud Shot': {s
 const dropOf = n => FOE_DROPS[n] || FOE_DROPS[L.fixMove(n)] || FOE_DROPS[shortMv(n)] || null;
 const fmtB = b => Object.entries(b || {}).filter(([, v]) => v).map(([k, v]) => `${STATN[STATK.indexOf(k)]} ${v > 0 ? '+' : '−'}${Math.abs(v)}`).join(' · ');
 function addB(a, b) { const r = Object.assign({}, a || {}); for (const [k, v] of Object.entries(b || {})) r[k] = Math.max(-6, Math.min(6, (r[k] || 0) + v)); return r; }
+// ---- plan simulation: plays the steps in order, worst case for you (your min rolls, their max rolls),
+// carrying HP, boosts (with where each came from), status, weather, screens, berries and abilities from step to step.
+const SELF_FX = {'Superpower': {atk: -1, def: -1}, 'Overheat': {spa: -2}, 'Psycho Boost': {spa: -2}, 'Draco Meteor': {spa: -2}};
+const STAT_MV = {'Swords Dance': {atk: 2}, 'Dragon Dance': {atk: 1, spe: 1}, 'Bulk Up': {atk: 1, def: 1}, 'Howl': {atk: 1}, 'Meditate': {atk: 1}, 'Sharpen': {atk: 1},
+  'Curse': {atk: 1, def: 1, spe: -1}, 'Belly Drum': {atk: 6}, 'Growth': {spa: 1}, 'Calm Mind': {spa: 1, spd: 1}, 'Tail Glow': {spa: 2}, 'Agility': {spe: 2},
+  'Amnesia': {spd: 2}, 'Iron Defense': {def: 2}, 'Acid Armor': {def: 2}, 'Barrier': {def: 2}, 'Cosmic Power': {def: 1, spd: 1}, 'Defense Curl': {def: 1},
+  'Harden': {def: 1}, 'Withdraw': {def: 1}, 'Double Team': {}, 'Minimize': {}};
+const ST_MV = {'Thunder Wave': 'par', 'Stun Spore': 'par', 'Glare': 'par', 'Will-O-Wisp': 'brn', 'Toxic': 'tox', 'Poison Powder': 'psn', 'Poison Gas': 'psn',
+  'Hypnosis': 'slp', 'Sleep Powder': 'slp', 'Spore': 'slp', 'Sing': 'slp', 'Lovely Kiss': 'slp', 'Grass Whistle': 'slp'};
+const W_MV = {'Rain Dance': 'Rain', 'Sunny Day': 'Sun', 'Sandstorm': 'Sand', 'Hail': 'Hail'}, W_AB = {'Drizzle': 'Rain', 'Drought': 'Sun', 'Sand Stream': 'Sand'};
+const HEAL_MV = {'Recover': 0.5, 'Softboiled': 0.5, 'Milk Drink': 0.5, 'Slack Off': 0.5, 'Synthesis': 'w', 'Morning Sun': 'w', 'Moonlight': 'w'};
+const RECOIL = {'Double-Edge': 1 / 3, 'Take Down': 0.25, 'Submission': 0.25, 'Head Smash': 0.5, 'Wild Charge': 0.25, 'Struggle': 0.25};
+const DRAIN = ['Giga Drain', 'Mega Drain', 'Absorb', 'Leech Life', 'Dream Eater'];
+const CURE_B = {'Lum Berry': 'all', 'Cheri Berry': 'par', 'Chesto Berry': 'slp', 'Pecha Berry': 'psn', 'Rawst Berry': 'brn', 'Aspear Berry': 'frz'};
+const PINCH_B = {'Liechi Berry': 'atk', 'Ganlon Berry': 'def', 'Salac Berry': 'spe', 'Petaya Berry': 'spa', 'Apicot Berry': 'spd'};
+const NO_DROP_AB = ab => ab === 'Clear Body' || ab === 'White Smoke';
+function stImmune(st, types, ab) {
+  if (st === 'par') return ab === 'Limber';
+  if (st === 'brn') return types.includes('Fire') || ab === 'Water Veil';
+  if (st === 'psn' || st === 'tox') return types.includes('Poison') || types.includes('Steel') || ab === 'Immunity';
+  if (st === 'slp') return ab === 'Insomnia' || ab === 'Vital Spirit';
+  return false;
+}
 function simPlan(t, steps) {
-  const f = fieldOf(t), myHP = {}, foeHP = {}; let prev = null;
-  // stat drops on your mons (Intimidate, Rock Tomb…): they last until that mon switches out
-  const myB = {}, seen = new Set();
-  const addDrop = (x, d, why) => {
-    const ab = x.m.ability, o = myB[x.k] || (myB[x.k] = {b: {}, why: []}); let any = false;
-    for (const [k, v] of Object.entries(d)) { if (ab === 'Clear Body' || ab === 'White Smoke' || (ab === 'Hyper Cutter' && k === 'atk')) continue; o.b[k] = Math.max(-6, (o.b[k] || 0) + v); any = true; }
-    if (any) o.why.push(why); else if (!o.why.length) delete myB[x.k];
-    return any;
-  };
-  const dropsOf = x => myB[x.k] ? {b: Object.assign({}, myB[x.k].b), why: myB[x.k].why.slice()} : null;
-  const bookkeep = (x, j, s) => {
-    if (!seen.has(j)) {
-      seen.add(j);
-      // Intimidate hits whoever is out when it comes in
-      const ph = prev && (myHP[prev.x.k] || [1, 1]);
-      const tgt = prev && prev.x.k !== x.k && ph[1] > 0 && s.kind === 'switch' ? prev.x : x;
-      if (t.m[j].a === 'Intimidate') addDrop(tgt, {atk: -1}, `${t.m[j].s}'s Intimidate`);
-    }
-    if (prev && prev.x.k !== x.k) { delete myB[prev.x.k]; delete manB[prev.x.k]; }
-  };
-  const cap = leaderCap(t), lvS = {}, part = {}, gone = new Set();
+  const f0 = fieldOf(t), myHP = {}, foeHP = {}; let prev = null, turn = 0;
+  const cap = leaderCap(t), lvS = {}, part = {}, gone = new Set(), seen = new Set();
   const lvAt = x => lvS[x.k] ? lvS[x.k].lv : fightLv(x, t);
   const maxAt = (x, lv) => L.mkMon(Object.assign(meInput(x, t, {level: lv}), {curHP: undefined})).maxHP();
+  const foeMax = j => L.mkMon(foeInput(t.m[j])).maxHP();
   const startMe = x => { const o = meInput(x, t, {level: lvAt(x)}), v = o.curHP != null ? o.curHP : maxAt(x, lvAt(x)); return [v, v]; };
-  const startFoe = j => { const s = bat(t).foe[j], v = s && s.hp != null ? s.hp : L.mkMon(foeInput(t.m[j])).maxHP(); return [v, v]; };
+  const startFoe = j => { const s = bat(t).foe[j], v = s && s.hp != null ? s.hp : foeMax(j); return [v, v]; };
   const mid = h => Math.max(1, Math.round((h[0] + h[1]) / 2));
-  // HP berries (Gen 3: Sitrus +30, Oran +10, at half HP or less), worst case for you on both sides
-  const usedMe = {}, usedFoe = {}, heal = it => /Sitrus/.test(it || '') ? 30 : /Oran/.test(it || '') ? 10 : 0;
-  const popBerry = (h, mx, it) => { const v = heal(it); if (!v || !h) return null; const p = q => q > 0 && q <= mx / 2 ? Math.min(mx, q + v) : q; const n = [p(h[0]), p(h[1])]; return n[0] !== h[0] || n[1] !== h[1] ? n : null; };
-  // what you changed in the calc at a step (HP, boosts, status) holds from that step on
-  const manB = {}, myS = {}, foeB = {}, foeS = {};
-  const runAt = (x, hx, j, hf) => {
-    const o = meInput(x, t, {curHP: mid(hx), level: lvAt(x)}); if (myB[x.k]) o.boosts = addB(o.boosts, myB[x.k].b); if (manB[x.k]) o.boosts = addB(o.boosts, manB[x.k]);
-    if (myS[x.k] != null) o.status = myS[x.k]; if (usedMe[x.k]) o.item = '';
-    const fo = foeInput(t.m[j], t, j, {curHP: mid(hf)}); if (usedFoe[j]) fo.item = ''; if (foeB[j]) fo.boosts = foeB[j]; if (foeS[j] != null) fo.status = foeS[j];
-    return L.run(o, fo, f);
+  const myTypes = x => L.typesOf(meInput(x, t).species), foeTypes = j => L.typesOf(t.m[j].s);
+  // live state: boosts with their sources, status, items used, field
+  const B = {me: {}, foe: {}}, S = {me: {}, foe: {}}, used = {me: {}, foe: {}}, tox = {me: {}, foe: {}}, slp = {me: {}, foe: {}};
+  const F = {weather: f0.weather || '', wt: f0.weather ? 99 : 0, myRef: 0, myLS: 0, foeRef: 0, foeLS: 0};
+  const bOf = (side, id) => B[side][id] || (B[side][id] = {b: {}, src: {}});
+  const boost = (side, id, d, why, ab, out) => {
+    const o = bOf(side, id); let any = false;
+    for (const [k, v] of Object.entries(d)) {
+      if (v < 0 && (NO_DROP_AB(ab) || (ab === 'Hyper Cutter' && k === 'atk') || (ab === 'Keen Eye' && k === 'acc'))) continue;
+      const nv = Math.max(-6, Math.min(6, (o.b[k] || 0) + v)); if (nv === (o.b[k] || 0)) continue;
+      o.b[k] = nv; if (!nv) delete o.b[k]; (o.src[k] = o.src[k] || []).push(`${v > 0 ? '+' : '−'}${Math.abs(v)} ${why}`); any = true;
+    }
+    if (any && out) (out.fx = out.fx || []).push({side, kind: 'boost', txt: `${fmtB(d)} ${side === 'me' ? 'on your mon' : 'on theirs'}`, why});
+    return any;
   };
+  const snapB = (side, id) => { const o = B[side][id]; return o && Object.keys(o.b).length ? {b: Object.assign({}, o.b), src: JSON.parse(JSON.stringify(o.src))} : null; };
+  const fieldNow = () => Object.assign({}, f0, {weather: F.weather || '', myRef: F.myRef > 0, myLS: F.myLS > 0, foeRef: F.foeRef > 0, foeLS: F.foeLS > 0});
+  const runAt = (x, hx, j, hf) => {
+    const o = meInput(x, t, {curHP: mid(hx), level: lvAt(x)}); o.boosts = Object.assign({}, (B.me[x.k] || {}).b || {}); if (S.me[x.k] != null) o.status = S.me[x.k]; if (used.me[x.k]) o.item = '';
+    const fo = foeInput(t.m[j], t, j, {curHP: mid(hf)}); fo.boosts = Object.assign({}, (B.foe[j] || {}).b || {}); fo.status = S.foe[j] || ''; if (used.foe[j]) fo.item = '';
+    return L.run(o, fo, fieldNow());
+  };
+  const setSt = (side, id, st, why, types, ab, item, out) => {
+    if (S[side][id] || stImmune(st, types, ab)) return false;
+    const cb = !used[side][id] && CURE_B[item];
+    if (cb && (cb === 'all' || cb === st || (cb === 'psn' && st === 'tox'))) { used[side][id] = item; (out.fx = out.fx || []).push({side, kind: 'berry', txt: `${item} cures it`, why}); return false; }
+    S[side][id] = st; if (st === 'tox') tox[side][id] = 1; if (st === 'slp') slp[side][id] = side === 'me' ? 4 : 1;
+    (out.fx = out.fx || []).push({side, kind: 'status', txt: `${side === 'me' ? 'You are' : 'They are'} ${ST_NAME[st]}`, why}); return true;
+  };
+  // HP berries at half, pinch berries at a quarter; per end of the HP range
+  const berries = (side, id, h, mx, item, name, out) => {
+    if (!h || used[side][id] || !item) return h;
+    const v = /Sitrus/.test(item) ? 30 : /Oran/.test(item) ? 10 : 0;
+    if (v) { const p = q => q > 0 && q <= mx / 2 ? Math.min(mx, q + v) : q, n = [p(h[0]), p(h[1])];
+      if (n[0] !== h[0] || n[1] !== h[1]) { used[side][id] = item; (out.fx = out.fx || []).push({side, kind: 'berry', txt: `${name}'s ${item} +${v} HP`}); return n; } }
+    const pb = PINCH_B[item];
+    if (pb && h[side === 'me' ? 1 : 0] > 0 && h[side === 'me' ? 1 : 0] <= mx / 4) { used[side][id] = item; boost(side, id, {[pb]: 1}, `${name}'s ${item}`, '', out); }
+    return h;
+  };
+  const sub = (h, lo, hi) => [Math.max(0, h[0] - hi), Math.max(0, h[1] - lo)];
   const meet = (x, j) => { if (!(myHP[x.k] && myHP[x.k][1] <= 0)) (part[j] || (part[j] = new Set())).add(x.k); };
   const award = (out, j) => {
     if (!cap || gone.has(j) || out.hf1[0] > 0) return;
@@ -2350,98 +2408,170 @@ function simPlan(t, steps) {
       const y = all.find(z => z.k === k); if (!y) continue;
       const g = growthOf(y), lv0 = lvAt(y);
       if (!g) { out.xp.ups.push({name: label(y.m), unk: true}); continue; }
-      const S = lvS[k] || (lvS[k] = {lv: lv0, exp: E.expFor(lv0 + 1, g) - 1});
+      const L2 = lvS[k] || (lvS[k] = {lv: lv0, exp: E.expFor(lv0 + 1, g) - 1});
       const gain = Math.floor(each * (/Lucky Egg/i.test(y.m.item || '') ? 1.5 : 1));
-      S.exp += gain; const from = S.lv;
-      while (S.lv < 100 && S.exp >= E.expFor(S.lv + 1, g)) S.lv++;
-      const u = {k, name: label(y.m), from, to: S.lv, gain, left: S.lv < 100 ? E.expFor(S.lv + 1, g) - S.exp : 0};
-      if (S.lv > from) {
-        // max HP goes up on a level-up and current HP goes up by the same amount
-        let d = 0; try { d = maxAt(y, S.lv) - maxAt(y, from); } catch (e) {}
+      L2.exp += gain; const from = L2.lv;
+      while (L2.lv < 100 && L2.exp >= E.expFor(L2.lv + 1, g)) L2.lv++;
+      const u = {k, name: label(y.m), from, to: L2.lv, gain, left: L2.lv < 100 ? E.expFor(L2.lv + 1, g) - L2.exp : 0};
+      if (L2.lv > from) {
+        let d = 0; try { d = maxAt(y, L2.lv) - maxAt(y, from); } catch (e) {}
         if (myHP[k]) myHP[k] = myHP[k].map(v => v > 0 ? v + d : v);
-        u.learn = learnsBetween(y, from, S.lv).map(q => q.mv);
-        const sp = normSp(y.m.species); u.evo = (EVO[sp] || []).find(ev => ev.lv && ev.lv > from && ev.lv <= S.lv) || null;
+        u.learn = learnsBetween(y, from, L2.lv).map(q => q.mv);
+        const sp = normSp(y.m.species); u.evo = (EVO[sp] || []).find(ev => ev.lv && ev.lv > from && ev.lv <= L2.lv) || null;
       }
       out.xp.ups.push(u);
     }
   };
-  const hit = (h, ps) => {
-    const d = ps.filter(p => p.z && !p.z.status && !p.z.err);
-    const worst = Math.max(0, ...d.map(p => p.z.hi)), best = d.length === ps.length && d.length ? Math.min(...d.map(p => p.z.lo)) : 0;
-    return [Math.max(0, h[0] - worst), Math.max(0, h[1] - best)];
+  // a mon comes in: Intimidate, weather abilities; boosts of the one leaving are gone
+  const enterMe = (x, j, out) => {
+    const ab = meInput(x, t).ability;
+    if (ab === 'Intimidate' && j != null) boost('foe', j, {atk: -1}, `${label(x.m)}'s Intimidate`, t.m[j].a, out);
+    if (W_AB[ab]) { F.weather = W_AB[ab]; F.wt = 99; (out.fx = out.fx || []).push({side: 'field', kind: 'weather', txt: `${W_AB[ab] === 'Sand' ? 'Sandstorm' : W_AB[ab]} (${ab})`}); }
+  };
+  const enterFoe = (j, x, out) => {
+    const ab = t.m[j].a;
+    if (ab === 'Intimidate' && x) boost('me', x.k, {atk: -1}, `${t.m[j].s}'s Intimidate when it came in`, meInput(x, t).ability, out);
+    if (W_AB[ab]) { F.weather = W_AB[ab]; F.wt = 99; (out.fx = out.fx || []).push({side: 'field', kind: 'weather', txt: `${W_AB[ab] === 'Sand' ? 'Sandstorm' : W_AB[ab]} (${t.m[j].s}'s ${ab})`}); }
+  };
+  // what a move does besides damage (user side 'me' or 'foe')
+  const moveFx = (side, z, x, j, dealt, out, sure) => {
+    if (!z) return;
+    const n = L.fixMove(z.name), me = side === 'me', who = me ? label(x.m) : t.m[j].s, tag = sure === false ? ' (likely)' : '';
+    const tSide = me ? 'foe' : 'me', tId = me ? j : x.k, tAb = me ? t.m[j].a : meInput(x, t).ability, tTy = me ? foeTypes(j) : myTypes(x), tIt = me ? t.m[j].i || '' : meInput(x, t).item || '';
+    if (STAT_MV[n] && Object.keys(STAT_MV[n]).length) boost(side, me ? x.k : j, STAT_MV[n], `${who}'s ${n}${tag}`, '', out);
+    if (SELF_FX[n] && dealt > 0) boost(side, me ? x.k : j, SELF_FX[n], `${who}'s ${n}`, '', out);
+    const d = dropOf(z.name); if (d && (z.status || dealt > 0)) boost(tSide, tId, d, `${who}'s ${shortMv(z.name)}${tag}`, tAb, out);
+    if (ST_MV[n] && !(n === 'Thunder Wave' && tTy.includes('Ground'))) setSt(tSide, tId, ST_MV[n], `${who}'s ${n}${tag}`, tTy, tAb, tIt, out);
+    if (W_MV[n]) { F.weather = W_MV[n]; F.wt = 5; (out.fx = out.fx || []).push({side: 'field', kind: 'weather', txt: `${W_MV[n] === 'Sand' ? 'Sandstorm' : W_MV[n]} for 5 turns`, why: `${who}'s ${n}`}); }
+    if (n === 'Reflect' || n === 'Light Screen') { const k = (me ? 'my' : 'foe') + (n === 'Reflect' ? 'Ref' : 'LS'); F[k] = 5; (out.fx = out.fx || []).push({side: 'field', kind: 'screen', txt: `${me ? 'Your' : 'Their'} ${n} for 5 turns`}); }
+    if (n === 'Brick Break' && dealt > 0) { const a = me ? 'foe' : 'my'; if (F[a + 'Ref'] || F[a + 'LS']) { F[a + 'Ref'] = 0; F[a + 'LS'] = 0; (out.fx = out.fx || []).push({side: 'field', kind: 'screen', txt: 'Brick Break breaks the screens'}); } }
+  };
+  const endTurn = (x, j, out) => {
+    turn++;
+    const sides = [['me', x.k, myTypes(x), meInput(x, t).ability, () => myHP[x.k], v => { myHP[x.k] = v; }, maxAt(x, lvAt(x)), label(x.m), used.me[x.k] ? '' : meInput(x, t).item || ''],
+      ['foe', j, foeTypes(j), t.m[j].a, () => foeHP[j], v => { foeHP[j] = v; }, foeMax(j), t.m[j].s, used.foe[j] ? '' : t.m[j].i || '']];
+    for (const [side, id, ty, ab, get, set, mx, name, item] of sides) {
+      let h = get(); if (!h || h[1] <= 0) continue;
+      const chip = (fr, why) => { const v = Math.max(1, Math.floor(mx * fr)); h = sub(h, v, v); (out.eot = out.eot || []).push({side, txt: `${name} −${v} (${why})`}); };
+      const heal = (fr, why) => { const v = Math.max(1, Math.floor(mx * fr)); h = h.map(q => q > 0 ? Math.min(mx, q + v) : q); (out.eot = out.eot || []).push({side, txt: `${name} +${v} (${why})`}); };
+      if (F.weather === 'Sand' && !ty.some(q => ['Rock', 'Ground', 'Steel'].includes(q))) chip(1 / 16, 'sandstorm');
+      if (F.weather === 'Hail' && !ty.includes('Ice')) chip(1 / 16, 'hail');
+      if (F.weather === 'Rain' && ab === 'Rain Dish') heal(1 / 16, 'Rain Dish');
+      if (/Leftovers/.test(item)) heal(1 / 16, 'Leftovers');
+      const st2 = S[side][id];
+      if (st2 === 'brn') chip(1 / 8, 'burn'); if (st2 === 'psn') chip(1 / 8, 'poison');
+      if (st2 === 'tox') { chip((tox[side][id] || 1) / 16, 'toxic'); tox[side][id] = (tox[side][id] || 1) + 1; }
+      if (st2 === 'slp' && --slp[side][id] <= 0) { delete S[side][id]; (out.eot = out.eot || []).push({side, txt: `${name} wakes up${side === 'foe' ? ' (worst case)' : ''}`}); }
+      if (ab === 'Speed Boost') boost(side, id, {spe: 1}, `${name}'s Speed Boost`, '', out);
+      set(berries(side, id, h, mx, item, name, out));
+    }
+    if (F.wt > 0 && F.wt < 99 && --F.wt === 0) { (out.eot = out.eot || []).push({side: 'field', txt: `${F.weather === 'Sand' ? 'Sandstorm' : F.weather} ends`}); F.weather = f0.weather || ''; }
+    for (const k of ['myRef', 'myLS', 'foeRef', 'foeLS']) if (F[k] > 0 && --F[k] === 0) (out.eot = out.eot || []).push({side: 'field', txt: `${k.startsWith('my') ? 'Your' : 'Their'} ${k.endsWith('Ref') ? 'Reflect' : 'Light Screen'} ends`});
   };
   const res = steps.map((s, si) => {
     const x = s.me || s.mk ? stepMon(s) : null, j = s.foe != null && t.m[s.foe] ? s.foe : null;
-    if (x && j != null) bookkeep(x, j, s);
-    if (!s.kind) { if (x && j != null) { prev = {x, j}; meet(x, j); } return null; }
     if (!x || j == null) return null;
+    const out = {x, m: t.m[j], cap, fx: [], eot: []};
+    // who's coming in: their mon on first sight (or after the last one fainted), yours on a switch or the lead
+    const newFoe = !seen.has(j); if (newFoe) { seen.add(j); if (prev && prev.j !== j) delete B.foe[prev.j]; }
+    const meIn = !prev || prev.x.k !== x.k;
+    if (newFoe) {
+      const ph = prev && (myHP[prev.x.k] || [1, 1]);
+      enterFoe(j, prev && prev.x.k !== x.k && ph[1] > 0 && s.kind === 'switch' ? prev.x : x, out);
+    }
+    if (meIn && prev && prev.x.k !== x.k) { delete B.me[prev.x.k]; }
+    // your mon's entry (lead, switch-in or replacement): Intimidate etc. land before anything hits this turn
+    if (meIn) enterMe(x, j, out);
+    if (!s.kind) { prev = {x, j}; meet(x, j); return null; }
     if (s.ov) {
-      const a = s.ov.me || {}, b2 = s.ov.foe || {};
-      if (a.hp != null) myHP[x.k] = [a.hp, a.hp]; if (a.b) manB[x.k] = Object.assign({}, a.b); if (a.st != null) myS[x.k] = a.st;
-      if (b2.hp != null) foeHP[j] = [b2.hp, b2.hp]; if (b2.b) foeB[j] = Object.assign({}, b2.b); if (b2.st != null) foeS[j] = b2.st;
+      const a = s.ov.me || {}, b2 = s.ov.foe || {}, fo = s.ov.field || null;
+      if (a.hp != null) myHP[x.k] = [a.hp, a.hp]; if (b2.hp != null) foeHP[j] = [b2.hp, b2.hp];
+      if (a.b) B.me[x.k] = {b: Object.assign({}, a.b), src: Object.fromEntries(Object.entries(a.b).map(([k, v]) => [k, [`set to ${v > 0 ? '+' : ''}${v} in the calc at this step`]]))};
+      if (b2.b) B.foe[j] = {b: Object.assign({}, b2.b), src: Object.fromEntries(Object.entries(b2.b).map(([k, v]) => [k, [`set to ${v > 0 ? '+' : ''}${v} in the calc at this step`]]))};
+      if (a.st != null) { if (a.st) S.me[x.k] = a.st; else delete S.me[x.k]; } if (b2.st != null) { if (b2.st) S.foe[j] = b2.st; else delete S.foe[j]; }
+      if (fo) { if (fo.weather != null) { F.weather = fo.weather; F.wt = fo.weather ? 5 : 0; } for (const k of ['myRef', 'myLS', 'foeRef', 'foeLS']) if (fo[k] != null) F[k] = fo[k] ? 5 : 0; }
     }
     const hx = myHP[x.k] || startMe(x), hf = foeHP[j] || startFoe(j);
-    const out = {x, m: t.m[j], hx0: hx, hf0: hf, foeDown: hf[1] <= 0, meDown: hx[1] <= 0, lv: lvAt(x), cap, drops: dropsOf(x), gone0: {me: usedMe[x.k] || '', foe: usedFoe[j] || ''},
-      manB0: manB[x.k] ? Object.assign({}, manB[x.k]) : null, myS0: myS[x.k], foeB0: foeB[j] ? Object.assign({}, foeB[j]) : null, foeS0: foeS[j], ov: s.ov || null};
+    Object.assign(out, {hx0: hx, hf0: hf, foeDown: hf[1] <= 0, meDown: hx[1] <= 0, lv: lvAt(x), gone0: {me: used.me[x.k] || '', foe: used.foe[j] || ''},
+      meB0: snapB('me', x.k), foeB0: snapB('foe', j), myS0: S.me[x.k], foeS0: S.foe[j], field0: Object.assign({}, F), ov: s.ov || null, turn: turn + 1});
+    // older names the calc and popups read
+    out.drops = out.meB0 ? {b: out.meB0.b, why: [...new Set(Object.values(out.meB0.src).flat())]} : null; out.manB0 = null; out.foeB0b = out.foeB0 ? out.foeB0.b : null;
     if (!out.meDown) meet(x, j);
     if (out.foeDown || out.meDown) { out.hx1 = hx; out.hf1 = hf; prev = {x, j}; return out; }
     let r; try { r = runAt(x, hx, j, hf); } catch (e) { return null; }
-    out.r = r; const tgt = aiTarget(x, t);
+    out.r = r; const tgt = aiTarget(x, t), mxMe = r.me.maxHP(), mxFoe = r.foe.maxHP();
+    const myIt = () => used.me[x.k] ? '' : meInput(x, t).item || '', foeIt = () => used.foe[j] ? '' : t.m[j].i || '';
+    const hitMe = z => { if (z && !z.status && !z.err && z.hi > 0) { myHP[x.k] = sub(myHP[x.k] || hx, z.lo, z.hi); myHP[x.k] = berries('me', x.k, myHP[x.k], mxMe, myIt(), label(x.m), out); } };
+    const hitFoe = z => { if (z && !z.status && !z.err && z.hi > 0) { foeHP[j] = sub(foeHP[j] || hf, z.lo, z.hi); foeHP[j] = berries('foe', j, foeHP[j], mxFoe, foeIt(), t.m[j].s, out); } };
+    myHP[x.k] = hx; foeHP[j] = hf;
+    const foeAsleep = S.foe[j] === 'slp', meAsleep = S.me[x.k] === 'slp';
     if (s.kind === 'foe') {
-      // a move you told it they use: just take the damage
       const z = r.theirs.find(q => q.name === s.mv || L.fixMove(q.name) === L.fixMove(s.mv)); out.foeMv = z;
-      if (z && !z.status && !z.err) myHP[x.k] = [Math.max(0, hx[0] - z.hi), Math.max(0, hx[1] - z.lo)];
+      if (foeAsleep) out.asleep = 'foe'; else { hitMe(z); moveFx('foe', z, x, j, z && z.hi, out, true); }
+      if (!out.paired) { const pair = [steps[si - 1], steps[si + 1]].some(q => q && q.kind === 'move' && q.foe === s.foe); if (!pair) endTurn(x, j, out); }
     } else if (s.kind === 'switch') {
       const ph = prev ? (myHP[prev.x.k] || startMe(prev.x)) : null;
-      if (prev && prev.j === j && prev.x.k !== x.k && ph[1] > 0) {
+      // free only when your last mon went down (or Shift mode after their KO); otherwise the incoming mon takes the hit the AI aimed at the one leaving
+      const shift = typeof solveOpts === 'function' && solveOpts().shift;
+      const foeJustDown = prev && prev.j !== j && foeHP[prev.j] && foeHP[prev.j][1] <= 0;
+      out.free = !prev || ph[1] <= 0 || (shift && foeJustDown);
+      if (!out.free && prev.x.k !== x.k) {
         let pr; try { pr = runAt(prev.x, ph, j, hf); } catch (e) { pr = null; }
         const pp = pr ? L.aiPicks(pr.theirs, aiTarget(prev.x, t), t.ai) : [];
         out.vs = prev.x; out.vsMaybeDown = ph[0] <= 0;
-        out.picks = pp.map(p => ({why: p.why, p: p.p, z: r.theirs.find(z => z.name === p.z.name)})).filter(p => p.z);
-      } else if (prev && (prev.j !== j || ph[1] <= 0)) { out.free = true; out.picks = []; }
-      else out.picks = L.aiPicks(r.theirs, tgt, t.ai);
-      myHP[x.k] = hit(hx, out.picks);
+        out.picks = foeAsleep ? [] : pp.map(p => ({why: p.why, p: p.p, z: r.theirs.find(z => z.name === p.z.name), zOut: p.z})).filter(p => p.z);
+        if (foeAsleep) out.asleep = 'foe';
+      } else out.picks = [];
+      const worst = out.picks.filter(p => !p.z.status && !p.z.err).sort((a, b) => b.z.hi - a.z.hi)[0];
+      if (worst) { hitMe(worst.z); out.took = worst.z; }
+      if (out.picks.length === 1 || (out.picks.length === 2 && worst)) moveFx('foe', out.picks.length === 1 ? out.picks[0].z : worst.z, x, j, worst ? worst.z.hi : 0, out, out.picks.length === 1);
+      endTurn(x, j, out);
     } else {
       const mine = r.mine.find(z => z.name === s.mv || L.fixMove(z.name) === L.fixMove(s.mv));
-      // their move for this turn is its own step next to this one: don't guess it here as well
       out.manual = [steps[si - 1], steps[si + 1]].some(q => q && q.kind === 'foe' && q.foe === s.foe);
-      out.mine = mine; out.picks = out.manual ? [] : L.aiPicks(r.theirs, tgt, t.ai);
-      const dmg = mine && !mine.status && !mine.err;
+      out.mine = mine; out.picks = out.manual || foeAsleep ? [] : L.aiPicks(r.theirs, tgt, t.ai); if (foeAsleep) out.asleep = 'foe';
+      if (meAsleep) out.meAsleep = true;
+      const dmg = mine && !mine.status && !mine.err && !meAsleep;
       out.first = r.sMe > r.sFoe ? 'me' : r.sMe < r.sFoe ? 'them' : 'tie';
-      const meFirst = (mine ? mine.prio || 0 : 0) > Math.max(0, ...out.picks.map(p => p.z.prio || 0)) || ((mine ? mine.prio || 0 : 0) === Math.max(0, ...out.picks.map(p => p.z.prio || 0)) && out.first === 'me');
+      const myPr = mine ? mine.prio || 0 : 0, thPr = Math.max(0, ...out.picks.map(p => p.z.prio || 0));
+      const meFirst = myPr > thPr || (myPr === thPr && out.first === 'me');
+      out.meFirst = meFirst; out.prioThem = thPr > myPr;
       const iKO = dmg && mine.lo >= hf[1];
       const theyKO = !meFirst && out.picks.length && out.picks.every(p => p.why === 'kill' && p.p === 1 && p.z.lo >= hx[1]);
-      if (out.manual) { if (dmg) foeHP[j] = [Math.max(0, hf[0] - mine.hi), Math.max(0, hf[1] - mine.lo)]; }
-      else if (meFirst && iKO) { foeHP[j] = [0, 0]; out.noReply = true; }
+      const protect = mine && /^(Protect|Detect)$/.test(L.fixMove(mine.name));
+      const worst = out.picks.filter(p => !p.z.status && !p.z.err).sort((a, b) => b.z.hi - a.z.hi)[0];
+      const mineGo = () => { if (meAsleep) return; if (dmg) hitFoe(mine); const n = L.fixMove(mine ? mine.name : '');
+        if (mine) { moveFx('me', mine, x, j, dmg ? mine.lo : 0, out, true);
+          const hl = HEAL_MV[n]; if (hl) { const fr = hl === 'w' ? (F.weather === 'Sun' ? 2 / 3 : F.weather ? 1 / 4 : 1 / 2) : hl, v = Math.floor(mxMe * fr); myHP[x.k] = myHP[x.k].map(q => q > 0 ? Math.min(mxMe, q + v) : q); out.fx.push({side: 'me', kind: 'heal', txt: `${n} +${v} HP`}); }
+          if (n === 'Rest') { myHP[x.k] = [mxMe, mxMe]; S.me[x.k] = 'slp'; slp.me[x.k] = 2; out.fx.push({side: 'me', kind: 'heal', txt: 'Rest: full HP, asleep 2 turns'}); }
+          if (RECOIL[n] && dmg) { const v = Math.max(1, Math.floor(mine.hi * RECOIL[n])); myHP[x.k] = sub(myHP[x.k], v, v); out.fx.push({side: 'me', kind: 'recoil', txt: `recoil −${v}`}); }
+          if (DRAIN.includes(n) && dmg) { const v = Math.max(1, Math.floor(mine.lo / 2)); myHP[x.k] = myHP[x.k].map(q => q > 0 ? Math.min(mxMe, q + v) : q); out.fx.push({side: 'me', kind: 'heal', txt: `drains +${v}`}); }
+          if (/^(Explosion|Self-Destruct|Selfdestruct)$/.test(n)) { myHP[x.k] = [0, 0]; out.fx.push({side: 'me', kind: 'ko', txt: `${label(x.m)} faints (${n})`}); } } };
+      const theirsGo = () => { if (protect || !worst && !out.picks.length) return; if (worst) hitMe(worst.z); const one = out.picks.length === 1 ? out.picks[0].z : null; if (one || (out.picks.length === 2 && worst)) moveFx('foe', one || worst.z, x, j, (one || worst.z).hi, out, !!one); };
+      if (out.manual) { mineGo(); }
+      else if (meFirst && iKO) { mineGo(); foeHP[j] = [0, 0]; out.noReply = true; }
       else if (theyKO) { myHP[x.k] = [0, 0]; out.noMove = true; }
-      else {
-        myHP[x.k] = hit(hx, out.picks);
-        if (dmg) foeHP[j] = [Math.max(0, hf[0] - mine.hi), Math.max(0, hf[1] - mine.lo)];
-        if (meFirst && dmg && mine.hi >= hf[0]) out.mayKO = true;
-      }
+      else if (meFirst) { mineGo(); if ((foeHP[j] || hf)[1] > 0) theirsGo(); if (dmg && mine.hi >= hf[0]) out.mayKO = true; }
+      else { theirsGo(); const h2 = myHP[x.k] || hx; if (h2[1] > 0) { if (h2[0] <= 0) out.myRisk = true; mineGo(); } }
+      out.took = worst && !out.noReply && !out.noMove && !protect ? worst.z : null;
+      if (!out.noReply && !out.noMove) endTurn(x, j, out); else turn++;
     }
-    // a stat-dropping move they use (or very likely use) lands on you for the steps after this one
-    const used = s.kind === 'foe' ? (out.foeMv ? [{z: out.foeMv, sure: true}] : [])
-      : out.noReply || out.noMove || out.free ? [] : (out.picks || []).filter(q => q.z && (out.picks.length === 1 || out.picks.length === 2)).map(q => ({z: q.z, sure: out.picks.length === 1}));
-    for (const u of used) { const d = dropOf(u.z.name); if (d && hx[1] > 0 && addDrop(x, d, `${t.m[j].s}'s ${shortMv(u.z.name)}${u.sure ? '' : ' (likely)'}`)) out.newDrop = {b: d, mv: shortMv(u.z.name), sure: u.sure}; }
-    // a berry that would pop at this HP: heal it now and leave it out of later calcs
-    if (r) {
-      const it = meInput(x, t).item || '', fit = t.m[j].i || '';
-      const nm2 = !usedMe[x.k] && myHP[x.k] && popBerry(myHP[x.k], r.me.maxHP(), it);
-      if (nm2) { myHP[x.k] = nm2; usedMe[x.k] = it; (out.berries = out.berries || []).push(`${label(x.m)}'s ${it} +${heal(it)}`); }
-      const nf2 = !usedFoe[j] && foeHP[j] && popBerry(foeHP[j], r.foe.maxHP(), fit);
-      if (nf2) { foeHP[j] = nf2; usedFoe[j] = fit; (out.berries = out.berries || []).push(`${t.m[j].s}'s ${fit} +${heal(fit)}`); }
-    }
-    out.hf1 = foeHP[j] || hf;
-    award(out, j);
-    out.hx1 = myHP[x.k] || hx;
+    // older field the popups read: a stat drop this step put on you
+    const dn = out.fx.find(e => e.kind === 'boost' && e.side === 'me' && /−/.test(e.txt)); if (dn) out.newDrop = {b: {}, mv: dn.why || '', sure: !/likely/.test(dn.why || ''), txt: dn.txt};
+    out.berries = out.fx.filter(e => e.kind === 'berry').map(e => e.txt).concat((out.eot || []).filter(e => /Berry/.test(e.txt)).map(e => e.txt));
+    if (!out.berries.length) delete out.berries;
+    out.hf1 = foeHP[j] || hf; award(out, j); out.hx1 = myHP[x.k] || hx;
+    out.meB1 = snapB('me', x.k); out.foeB1 = snapB('foe', j); out.myS1 = S.me[x.k]; out.foeS1 = S.foe[j]; out.field1 = Object.assign({}, F);
     prev = {x, j}; return out;
   });
   res.cap = cap; res.lvEnd = {}; for (const [k, v] of Object.entries(lvS)) res.lvEnd[k] = v.lv;
-  res.endB = prev && myB[prev.x.k] ? Object.assign({k: prev.x.k, j: prev.j}, dropsOf(prev.x)) : null; res.endK = prev ? prev.x.k : null; res.seen = seen;
-  res.myHP = myHP; res.foeHP = foeHP; res.usedMe = usedMe; res.usedFoe = usedFoe;
+  res.endK = prev ? prev.x.k : null; res.endJ = prev ? prev.j : null; res.seen = seen;
+  res.endB = prev && B.me[prev.x.k] && Object.keys(B.me[prev.x.k].b).length ? {k: prev.x.k, j: prev.j, b: Object.assign({}, B.me[prev.x.k].b), why: [...new Set(Object.values(B.me[prev.x.k].src).flat())], src: B.me[prev.x.k].src} : null;
+  res.endFoeB = prev && B.foe[prev.j] ? snapB('foe', prev.j) : null; res.endS = {me: Object.assign({}, S.me), foe: Object.assign({}, S.foe)}; res.endF = Object.assign({}, F);
+  res.myHP = myHP; res.foeHP = foeHP; res.usedMe = used.me; res.usedFoe = used.foe; res.B = B;
   return res;
 }
+const ST_NAME = {par: 'paralysed', brn: 'burned', psn: 'poisoned', tox: 'badly poisoned', slp: 'asleep', frz: 'frozen'};
 // ---- the calc at a stage of the plan: tap a step and the calc shows the fight exactly as it stands before that step
 // (HP worst case, berries, drops, boosts, status). Changes you make there are saved on that step and flow through the rest.
 const stepSig = s => JSON.stringify([s.kind, s.me, s.mk, s.foe, s.mv, s.txt]);
@@ -2469,6 +2599,33 @@ function calcEdit(t, c, side) {
   if (!stg) return {o: sideState(t, side, side === 'me' ? calcMe().k : c.j), save: () => touchState()};
   const s = stg.p.steps[stg.i]; s.ov = s.ov || {}; const o = s.ov[side] || (s.ov[side] = {});
   return {o, stg, save: () => { savePlanObj(t, stg.p); c.at.sig = stepSig(stg.p.steps[stg.i]); }};
+}
+// their mon is down at the end of the plan (worst case for you still KOs it): who the AI sends in next
+function planNextFoe(t, j) {
+  const steps = ((st.plans[t.n] || {}).steps || []).filter(s => s.kind || s.txt || s.me || s.foe != null); if (!steps.length) return null;
+  const sim = simPlan(t, steps); if (!sim.foeHP[j] || sim.foeHP[j][1] > 0) return null;
+  const down = new Set(Object.entries(sim.foeHP).filter(([, h]) => h[1] <= 0).map(([q]) => +q)); (st.fainted[t.n] || []).forEach(q => down.add(q));
+  const y = sim.endK ? alive().find(z => z.k === sim.endK) : null, f = fieldOf(t);
+  const nx = t.m.length > 1 ? L.nextMon(t.m, down, j, y ? {species: calcName(y.m.species), ability: y.m.ability} : {}, (sim.endF || {}).weather || f.weather) : null;
+  return nx && !down.has(nx.idx) ? nx.idx : null;
+}
+// the plan's state for a matchup: at a tapped step (before it), or where the plan ends
+function planView(t, x, j, stg) {
+  if (stg) { const inf = stg.inf; return {my: inf.hx0, foe: inf.hf0, myGone: inf.gone0.me, foeGone: inf.gone0.foe, meB: inf.meB0, foeB: inf.foeB0, myS: inf.myS0, foeS: inf.foeS0, field: inf.field0, step: true}; }
+  const steps = ((st.plans[t.n] || {}).steps || []).filter(s => s.kind || s.txt || s.me || s.foe != null);
+  const sim = steps.length ? simPlan(t, steps) : null, v = {};
+  if (sim) {
+    Object.assign(v, {my: sim.myHP[x.k] || null, foe: sim.foeHP[j] || null, myGone: sim.usedMe[x.k] || '', foeGone: sim.usedFoe[j] || '', myS: sim.endS.me[x.k], foeS: sim.endS.foe[j], field: sim.endF});
+    if (sim.endK === x.k && sim.B.me[x.k]) v.meB = JSON.parse(JSON.stringify(sim.B.me[x.k]));
+    if (sim.endJ === j && sim.B.foe[j]) v.foeB = JSON.parse(JSON.stringify(sim.B.foe[j]));
+  }
+  // a foe that hasn't come out yet: its Intimidate hits whoever is in when it arrives
+  const ab = x.m.ability;
+  if (t.m[j] && t.m[j].a === 'Intimidate' && !(sim && sim.seen.has(j)) && (!sim || sim.endK === x.k) && !['Clear Body', 'White Smoke', 'Hyper Cutter'].includes(ab)) {
+    v.meB = v.meB || {b: {}, src: {}}; v.meB.b.atk = Math.max(-6, (v.meB.b.atk || 0) - 1); (v.meB.src.atk = v.meB.src.atk || []).push(`−1 ${t.m[j].s}'s Intimidate when it comes in`);
+  }
+  if (!sim && meInput(x, t).ability === 'Intimidate' && !['Clear Body', 'White Smoke', 'Hyper Cutter'].includes(t.m[j].a)) { v.foeB = {b: {atk: -1}, src: {atk: [`−1 ${label(x.m)}'s Intimidate when it comes in`]}}; }
+  return v;
 }
 // where the plan leaves this matchup: HP worst case for you (your min rolls on them, their max rolls on you), berries used, stat drops
 function planState(t, x, j, at) {
@@ -2541,38 +2698,56 @@ function xpLine(xp) {
     : `<span class="mut">${esc(u.name)} ${u.left.toLocaleString()} exp to Lv ${u.from + 1}</span>`).join('');
   return `<span class="xpl"><span class="xpg">${xp.sure ? '' : 'if it KOs: '}+${xp.each.toLocaleString()} exp${xp.n > 1 ? ` each (${xp.n} shared)` : ''}</span>${ups}</span>`;
 }
+// one step of the plan as a turn card: who moves, what they use, and each target's HP bar (worst case) before → after
+function hpBar(h0, h1, mx, worst) {
+  if (!h0 || !h1 || !mx) return '';
+  const p = v => Math.max(0, Math.min(100, 100 * v / mx)), w0 = h0[worst], w1 = h1[worst], o1 = h1[1 - worst];
+  const col = p(w1) > 50 ? 'g' : p(w1) > 20 ? 'y' : 'r', lost = Math.max(0, p(w0) - p(w1)), gain = Math.max(0, p(w1) - p(w0));
+  return `<div class="hpb"><i class="hb-${col}" style="width:${p(w1) - gain}%"></i>${gain ? `<i class="hb-gain" style="width:${gain}%"></i>` : ''}${lost ? `<i class="hb-lost" style="width:${lost}%"></i>` : ''}</div>`
+    + `<span class="hpn">${w0}→<b class="${w1 <= 0 ? 'bad' : ''}">${w1 <= 0 ? 'KO' : w1}</b>${o1 !== w1 && w1 > 0 ? `<small> (${Math.min(o1, w1)}–${Math.max(o1, w1)})</small>` : ''}<small>/${mx}</small></span>`;
+}
 function stepBody(t, s, inf) {
   const m = s.foe != null ? t.m[s.foe] : null;
   const nm = inf ? label(inf.x.m) : (s.me || '?'), lvTag = inf && inf.cap && inf.lv > inf.cap ? ` <span class="lvt">Lv${inf.lv}</span>` : '';
-  let h = s.kind === 'foe'
-    ? `<div class="sh1">${m ? spr(m.s, 26) : ''}<span><strong>${esc(m ? m.s : '?')}</strong> · ${esc(shortMv(s.mv))} <span class="mut">on ${esc(nm)}</span>${lvTag}</span></div>`
-    : `<div class="sh1">${inf ? spr(inf.x.m.species, 26) : ''}<span>${s.kind === 'switch' ? `⇄ Switch to <strong>${esc(nm)}</strong>${lvTag}` : `<strong>${esc(nm)}</strong>${lvTag} · ${esc(shortMv(s.mv))}`}${m ? ` <span class="mut">vs ${esc(m.s)}</span>` : ''}</span></div>`;
-  if (inf) {
-    let d = '';
-    const hr = h => h[0] === h[1] ? `${h[0]}` : `${h[0]}–${h[1]}`;
-    if (inf.foeDown) d += `<span class="warn">${esc(m.s)} has already fainted by this step</span>`;
-    else if (inf.meDown) d += `<span class="warn">${esc(nm)} has fainted by this step (worst case)</span>`;
-    else {
-      if (inf.drops) d += `<span class="drop"><b>${fmtB(inf.drops.b)}</b> <span class="mut">${esc(inf.drops.why.join(', '))}</span></span>`;
-      if (s.kind === 'move' && inf.mine) {
-        const z = inf.mine;
-        d += z.status || z.err ? `<span class="you">status move</span>` : `<span class="you">${pctR(z)}${z.kills === z.n ? ' · KOs' : z.kills ? ` · KOs ${killTxt(z)}` : koShort(z.ko) ? ' · ' + esc(koShort(z.ko)) : ''}</span>`;
-        d += `<span class="sp">${inf.first === 'me' ? 'you move first' : inf.first === 'them' ? 'they move first' : 'speed tie'}</span>`;
-      }
-      if (s.kind === 'foe') { const z = inf.foeMv; d += z && !z.status && !z.err ? `<span class="them">${pctR(z)}${z.kills === z.n ? ' · kills' : z.kills ? ` · kills ${killTxt(z)}` : z.critKills ? ' · crit kills' : ''}</span>` : '<span class="mut">status</span>'; }
-      else if (s.kind === 'switch') d += inf.free ? `<span class="lbl">Free switch: nothing hits you coming in.</span>` : `<span class="lbl">Takes coming in${inf.vs ? ` <span class="mut">(AI picks vs ${esc(label(inf.vs.m))}${inf.vsMaybeDown ? ', if it survived' : ''})</span>` : ''}:</span>`;
-      else if (inf.manual) d += '';
-      else d += inf.noReply ? `<span class="lbl good">You KO first. No reply.</span>` : inf.noMove ? `<span class="lbl warn">They KO you first.</span>` : `<span class="lbl">Their reply${inf.mayKO ? ' <span class="mut">(if you don\'t KO first)</span>' : ''}:</span>`;
-      if (s.kind !== 'foe' && !inf.manual && !inf.noReply && !inf.free) d += (inf.picks || []).map(pickTxt).join('') || '<span class="mut">nothing that works</span>';
-      if (s.kind === 'switch' && inf.picks && inf.picks.some(p => p.z && /Pursuit/.test(p.z.name))) d += `<span class="mut sm2">Pursuit hits the mon leaving at double power.</span>`;
-      if (s.kind === 'foe') d += `<span class="hpc">${esc(nm)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP</span>`;
-      else d += `<span class="hpc">${esc(nm)} ${hr(inf.hx0)}→<strong class="${inf.hx1[0] <= 0 ? 'bad' : ''}">${hr(inf.hx1)}</strong> HP · ${esc(m.s)} ${hr(inf.hf0)}→<strong>${hr(inf.hf1)}</strong></span>`;
-      if (inf.newDrop) d += `<span class="drop"><b>→ ${fmtB(inf.newDrop.b)}</b> <span class="mut">from ${esc(inf.newDrop.mv)}${inf.newDrop.sure ? '' : ' if they use it'}, until ${esc(nm)} switches out</span></span>`;
-      if (inf.berries) d += `<span class="drop"><b>${esc(inf.berries.join(' · '))}</b> <span class="mut">berry pops</span></span>`;
-      if (inf.xp) d += xpLine(inf.xp);
-    }
-    h += `<div class="sd">${d}</div>`;
+  const kind = s.kind === 'foe' ? ['foe', 'Their move'] : s.kind === 'switch' ? ['sw', 'Switch'] : ['mv', 'Your move'];
+  const order = inf && s.kind === 'move' && inf.r ? (inf.meFirst ? 'you first' : inf.prioThem ? 'they first (priority)' : inf.first === 'tie' ? 'speed tie' : 'they first') : '';
+  let h = `<div class="tch"><span class="tck k-${kind[0]}">${kind[1]}</span><span class="tct">${s.kind === 'switch' && inf && inf.vs ? `${esc(label(inf.vs.m))} → ` : ''}<b>${esc(nm)}</b>${lvTag} <span class="mut">vs ${esc(m ? m.s : '?')}</span></span></div>`
+    + (inf && (inf.turn || order) ? `<div class="tcs">${inf.turn ? `<span>Turn ${inf.turn}</span>` : ''}${order ? `<span>${order}</span>` : ''}${inf.myRisk ? '<span class="tcr">KO risk</span>' : ''}</div>` : '');
+  if (!inf) return h + (s.txt ? `<div class="nt">${esc(s.txt)}</div>` : '');
+  if (inf.foeDown) return h + `<div class="tcw">${esc(m.s)} has already fainted by this step</div>`;
+  if (inf.meDown) return h + `<div class="tcw">${esc(nm)} has fainted by this step (worst case)</div>`;
+  const mxMe = inf.r ? inf.r.me.maxHP() : 0, mxFoe = inf.r ? inf.r.foe.maxHP() : 0;
+  const barMe = () => hpBar(inf.hx0, inf.hx1, mxMe, 0), barFoe = () => hpBar(inf.hf0, inf.hf1, mxFoe, 1);
+  const row = (who, sp, mv, extra, tgt, bar, cls) => `<div class="act ${cls}"><div class="aw">${spr(sp, 24)}<span><b>${esc(who)}</b> ${mv}${extra ? ` <span class="mut">${extra}</span>` : ''}</span></div><div class="at"><span class="atn">→ ${esc(tgt)}</span>${bar}</div></div>`;
+  const alt = picks => picks.length > 1 ? `AI could also: ${picks.slice(1).map(p => shortMv(p.z.name)).join(', ')}` : '';
+  const pk = (inf.picks || []).slice().sort((a, b) => (b.z.status ? -1 : b.z.hi) - (a.z.status ? -1 : a.z.hi));
+  const theirMv = z => z ? `<span class="mvn them">${esc(shortMv(z.name))}</span>${!z.status && !z.err ? ` <span class="dm">${pctR(z)}</span>` : ''}` : '';
+  let acts = [];
+  if (s.kind === 'move') {
+    const z = inf.mine;
+    const mine = row(nm, inf.x.m.species, z ? `<span class="mvn you">${esc(shortMv(z.name))}</span>${!z.status && !z.err ? ` <span class="dm">${pctR(z)}</span>` : ''}` : esc(s.mv), inf.meAsleep ? 'asleep, can\'t move (worst case)' : inf.myRisk ? 'only if you survive their hit' : '', m.s, barFoe(), 'me');
+    const theirs = inf.manual ? '' : inf.asleep === 'foe' ? row(m.s, m.s, '<span class="mut">is asleep</span>', '', nm, '', 'them')
+      : inf.noReply ? row(m.s, m.s, '<span class="mut">doesn\'t get to move</span>', 'you KO first', nm, '', 'them')
+      : pk.length ? row(m.s, m.s, theirMv(pk[0].z), alt(pk), nm, barMe(), 'them') : row(m.s, m.s, '<span class="mut">nothing that works</span>', '', nm, barMe(), 'them');
+    acts = inf.noMove ? [theirs, row(nm, inf.x.m.species, '<span class="mut">doesn\'t get to move</span>', 'they KO you first', m.s, '', 'me')] : inf.meFirst ? [mine, theirs] : [theirs, mine];
+  } else if (s.kind === 'switch') {
+    if (inf.free) acts.push(`<div class="act sys">${spr(inf.x.m.species, 24)}<span><b>${esc(nm)}</b> comes in for free <span class="mut">(your last mon went down${inf.vs ? '' : ''})</span></span><div class="at">${barMe()}</div></div>`);
+    else if (inf.asleep === 'foe') acts.push(row(m.s, m.s, '<span class="mut">is asleep</span>', '', nm, barMe(), 'them'));
+    else acts.push(pk.length ? row(m.s, m.s, theirMv(pk[0].z), `aimed at ${label(inf.vs ? inf.vs.m : inf.x.m)}${inf.vsMaybeDown ? ' (if it survived)' : ''}${alt(pk) ? ' · ' + alt(pk) : ''}`, nm, barMe(), 'them')
+      : row(m.s, m.s, '<span class="mut">nothing that works</span>', '', nm, barMe(), 'them'));
+    if (pk.some(p => p.z && /Pursuit/.test(p.z.name))) acts.push('<div class="mut sm2">Pursuit hits the mon leaving at double power.</div>');
+  } else {
+    acts.push(inf.asleep === 'foe' ? row(m.s, m.s, '<span class="mut">is asleep</span>', '', nm, barMe(), 'them') : row(m.s, m.s, theirMv(inf.foeMv) || esc(s.mv), '', nm, barMe(), 'them'));
   }
+  h += `<div class="acts">${acts.filter(Boolean).join('')}</div>`;
+  // what changed: boosts and drops (with where from), status, berries, weather, heals, end of turn
+  const chips = [];
+  for (const e of inf.fx || []) chips.push(`<span class="fxc fx-${e.kind}${e.kind === 'boost' ? (/−/.test(e.txt) ? ' neg' : ' pos') : ''} s-${e.side}"><b>${esc(e.txt)}</b>${e.why ? ` <span>${esc(e.why)}</span>` : ''}</span>`);
+  for (const e of inf.eot || []) chips.push(`<span class="fxc fx-eot s-${e.side}">${esc(e.txt)}</span>`);
+  if (inf.meB0 && s.kind !== 'switch' && !(inf.fx || []).some(e => e.kind === 'boost' && e.side === 'me')) chips.unshift(`<span class="fxc fx-live s-me"><b>${esc(nm)}: ${fmtB(inf.meB0.b)}</b> <span>in play</span></span>`);
+  if (inf.foeB0 && Object.keys(inf.foeB0.b || {}).length) chips.unshift(`<span class="fxc fx-live s-foe"><b>${esc(m.s)}: ${fmtB(inf.foeB0.b)}</b> <span>in play</span></span>`);
+  if (chips.length) h += `<div class="fxs">${chips.join('')}</div>`;
+  if (inf.xp) h += `<div class="sd">${xpLine(inf.xp)}</div>`;
   if (s.txt) h += `<div class="nt">${esc(s.txt)}</div>`;
   return h;
 }
