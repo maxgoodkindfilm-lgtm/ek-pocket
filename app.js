@@ -1726,7 +1726,7 @@ const posTag = (rk, j, t, koList, long) => rk != null ? `<span class="lead${rk =
 function renderQuick() {
   const t = D.trainers[st.ti];
   const pend = pendingEnc(st.ti);
-  let h = delayedChip();
+  let h = routeTip(t) + delayedChip();
   h += pend.list.map(encCard).join('');
   if (pend.earlier.length) h += `<button class="encmore" data-act="earlier">${pend.earlier.length} earlier encounter${pend.earlier.length > 1 ? 's' : ''} not logged ›</button>`;
   if (pend.list.length && !mem.showTrainer) {
@@ -1899,6 +1899,68 @@ function openPicker() {
   });
 }
 function gotoTrainer(i) { st.ti = i; mem.showTrainer = false; touchState(); closeSheet(); setTab(st.tab === 'plans' ? 'plans' : 'battle', true); window.scrollTo({top: 0}); }
+
+// ---- where to go next: 1–2 lines per stretch of the game, above the trainer name on the Battle tab.
+// Encounter routing follows Aubs' EK guide (it wins any disagreement); the rest is the Emerald storyline.
+// Keyed by the first trainer (D.trainers index) of each stretch.
+const ROUTE_TIPS = {
+  0: 'Littleroot: fish now or delay it for a better rod. Route 102: fish (Carvanha/Barboach). Route 103 is the only place worth a reset; never reset Oldale.',
+  4: 'Petalburg: fish or grass, but fish at least one of Littleroot or Petalburg. Route 104: fish for Gyarados.',
+  7: 'Petalburg Woods: take the grass. Beat the Grunt to save the Devon researcher, who gives you a Great Ball.',
+  10: 'Rustboro: Quick Claw from the Trainers\' School. Rustboro encounter: take it, or delay for Armaldo only if you\'re sure you can reach Flannery.',
+  14: 'Route 115: take it. Skip Rusturf unless you need it for Roxanne. Roxanne cap 16.',
+  18: 'After Roxanne: HM01 Cut in Rustboro. Save a Great Ball for Route 116 (Ralts/Grimer). Watch Youngster Joey\'s Choice Band Slakoth.',
+  28: 'Take the Rusturf encounter. Be Lv18 for the Grunt and bring a Ground-type for his Voltorb. Then Mr. Briney sails you to Dewford.',
+  29: 'Dewford: Old Rod and Silk Scarf in town. Take Dewford grass, Old Rod 106 (Dewgong), 107 Clamperl or delay for Cloyster. Brawly cap 20.',
+  36: 'Delay the Granite Cave encounter until you have Mauville Great Balls and Verdanturf Nest Balls. Mr. Briney sails on to Slateport.',
+  38: 'Route 109: the guide favours waiting for the Good Rod (Route 118 fisherman) over Old Rod Squirtle, for a shot at Tentacruel. Soft Sand from the girl on the beach.',
+  48: 'Deliver the Devon Goods at the Museum. Slateport fishing: Old Rod if you have no Lanturn yet, Good Rod if you do. Don\'t take it first (Corsola).',
+  50: 'Route 110: Good Rod if no Lanturn yet, Old Rod if you have one. Take it first, or last if you already have Tentacruel.',
+  64: 'Mauville: catch an Electric-move mon or a Trace Porygon so you can spot Volt Absorb when fishing. Great Balls in the Mart, Rock Smash from the house.',
+  65: 'Route 117: Good Rod if you have no Barboach (the guide assumes you get one). Verdanturf: take it, Nest Balls in its Mart. Granite Cave: Steven\'s Room.',
+  74: 'Route 118: last if you have no Tentacruel, first if you have Tentacruel and Carvanha. Grab Littleroot/107 if delayed. Wattson cap 29.',
+  80: 'Flannery split targets, in order: Tentacruel, Geodude (Rock Smash), Whiscash, Qwilfish, then Sharpedo, Poliwrath. The 111 desert opens next split.',
+  86: 'Team Magma blocks the cable car, so go through Fiery Path to Route 112 North.',
+  90: 'Route 112 North leads back to Route 111, then Route 113 to Fallarbor.',
+  92: 'On to Route 113 and Fallarbor. Red #2 waits at the end of 113.',
+  94: 'Red #2 at the end of Route 113. Fallarbor: Magnet Pull for a chance at Aron if you have a Magnet Pull Magnemite. Move Relearner here too.',
+  104: 'Route 114: Rock Smash Geodude or fish, by the same priority list. Then Meteor Falls, and the 112 cable car up Mt. Chimney.',
+  116: 'Mt. Chimney: the Magma gauntlet, then Tabitha and Maxie at the summit. Then down Jagged Pass to Lavaridge.',
+  120: 'Down Jagged Pass to Lavaridge. Charcoal from the Herb Shop.',
+  125: 'Flannery cap 42. Your rival gives you the Go-Goggles after, which open the 111 desert.',
+  134: 'Bagon this split: bring Nest/Timer Balls, a paralyser and a safe chipper. 111 desert: repel manip at Lv40, lead a Flying-type or fodder (Arena Trap). Norman cap 48.',
+  142: 'After Norman: Wally\'s dad gives you HM03 Surf. Route 118 east is open now (Sitrus Berries).',
+  145: 'Route 119 leads north to the Weather Institute (Team Aqua inside).',
+  153: 'Clear the Weather Institute for Castform (holds Mystic Water). Your rival waits further up Route 119 with HM02 Fly.',
+  159: 'Rival on Route 119 gives HM02 Fly. Fortree Gym is blocked until Steven gives you the Devon Scope on Route 120.',
+  167: 'Use the Devon Scope on Route 120\'s invisible Kecleon to open Fortree Gym.',
+  170: 'Winona cap 55. The guide ends at Norman, so plan this one in the Lab.',
+  177: 'After Winona: Route 120 south to Route 121 and Lilycove.',
+  187: 'Route 121 to Lilycove. Mt. Pyre is a short Surf south on Route 122.',
+  197: 'Lilycove Department Store has TMs and X items. Then Surf to Mt. Pyre.',
+  203: 'Mt. Pyre: Team Aqua takes the orb at the summit and you get the Magma Emblem. Then Jagged Pass for the Magma Hideout.',
+  217: 'Magma Hideout (Jagged Pass). Then the Aqua Hideout in Lilycove (Surf).',
+  235: 'Aqua Hideout in Lilycove. Then Surf east along Route 124 to Mossdeep.',
+  244: 'Mossdeep: King\'s Rock in town. Shoal Cave to the north has the Shell Bell, Focus Band and Never-Melt Ice.',
+  246: 'Tate & Liza: double battle, cap 70. Steven gives you HM08 Dive after.',
+  259: 'Team Magma at the Space Center, alongside Steven. Then Dive on Route 128 into Seafloor Cavern.',
+  268: 'Seafloor Cavern: Archie at the end. Then to Sootopolis.',
+  275: 'Surf on to Sootopolis.',
+  280: 'Sootopolis: Juan. Wallace gives HM07 Waterfall after the Cave of Origin.',
+  291: 'Waterfall opens Meteor Falls\' back rooms.',
+  292: 'Sea routes and Route 123 before Victory Road.',
+  293: 'Route 123, then Surf east towards Ever Grande.',
+  308: 'Route 128, then Victory Road.',
+  311: 'Victory Road: Wally waits near the end. You\'ll need Strength, Rock Smash and Waterfall.',
+  328: 'The Elite Four: no healing between battles except your bag. Stock up first.',
+};
+function routeTip(t) {
+  if (st.hideTips) return '';
+  const i = TIDX[t.n]; if (i == null) return '';
+  let k = -1; for (const key of Object.keys(ROUTE_TIPS)) if (+key <= i && +key > k) k = +key;
+  if (k < 0) return '';
+  return `<div class="rtip"><span class="rtk">Next</span><p>${esc(ROUTE_TIPS[k])}</p><button class="rtx" data-act="hidetips" aria-label="Hide route tips">×</button></div>`;
+}
 // ================= small mon tiles, quick sums, plan card
 function monTile(x, on, t, px = 48) {
   const m = x.m, hp = hpFrac(x, t), lv = lvOf(x);
@@ -4283,6 +4345,8 @@ function openSettings() {
   openSheet('Settings', `<div class="setg">
     <h3>Appearance</h3>
     <div class="seg">${[['auto', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => `<button class="${m === v ? 'on' : ''}" data-act="mode" data-v="${v}">${n}</button>`).join('')}</div>
+    <h3>Battle tab</h3>
+    <div class="card"><div class="row"><span class="grow">Route tips above the trainer name</span><button class="btn sm" data-act="showtips">${st.hideTips ? 'Show' : 'Hide'}</button></div></div>
     <h3>Saving and sync</h3>
     <div class="card"><div id="setSync">${syncLine()}</div>${typeof Gist !== 'undefined' && Gist.on() ? '<button class="btn sm" style="margin-top:8px" data-act="syncnow">Sync now</button>' : ''}</div>
     <div class="card" id="syncCard"></div>
@@ -4640,6 +4704,8 @@ function onAct(act, a) {
   else if (act === 'mode') { try { localStorage.setItem(MODE_KEY, a.dataset.v); } catch (e) {} applyMode(a.dataset.v); applyTheme(); openSettings(); }
   else if (act === 'syncnow') { Gist.syncNow(true); }
   else if (act === 'savehist') openSaveHist();
+  else if (act === 'hidetips') { st.hideTips = true; touchState(); rerender(); toast('Route tips hidden. Turn them back on in Settings.', 2200); }
+  else if (act === 'showtips') { st.hideTips = !st.hideTips; touchState(); rerender(); openSettings(); }
   else if (act === 'beat') beatToggle();
   else if (act === 'lastbeat') jumpLastBeaten();
   else if (act === 'resetparty') { st.partyOver = []; touchState(); rerender(); toast('Party back to your save'); }

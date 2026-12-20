@@ -1,5 +1,5 @@
 // EK Pocket offline cache: serve from cache, refresh in the background.
-const V = 'ekp-38a55321';
+const V = 'ekp-6d77d64f';
 const FILES = ['./', 'index.html', 'app.js', 'calc.js', 'solver.js', 'solverw.js', 'data.json', 'guides.enc', 'sprites.png', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
