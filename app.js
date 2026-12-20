@@ -4802,7 +4802,23 @@ async function boot() {
   connectCloud();
   if (Gist.on()) { Gist.start(); Gist.syncNow(); setSync('syncing'); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
-  try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+  try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) swSetup(); } catch (e) {}
 }
 boot();
+
+// Updates: the app opens from the offline cache, so check for a new version on every open and
+// every time it comes back to the front, and reload once the new version has taken over.
+function swSetup() {
+  const sw = navigator.serviceWorker, had = !!sw.controller;
+  let pend = false;
+  const go = () => { if (document.querySelector('#sheet.on')) { pend = true; return; } location.reload(); };
+  sw.addEventListener('controllerchange', () => { if (had && !go.done) { go.done = true; go(); } });
+  sw.register('sw.js').then(reg => {
+    const chk = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (pend) location.reload(); else chk();
+    });
+  }).catch(() => {});
+}
 }
