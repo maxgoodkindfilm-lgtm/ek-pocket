@@ -97,9 +97,12 @@
       const dt = def.types || typesOf(def.name);
       if (nm === 'Psywave') return fixedLine(base, def, eff('Psychic', dt) === 0 ? 0 : att.level);
       if (nm === 'Super Fang') return fixedLine(base, def, Math.max(1, Math.floor(def.curHP() / 2)));
-      if (/^Hidden Power/.test(nm)) {
+      if (nm === 'Hidden Power') {
         const h = hiddenPower(att.ivs); mv = mkMove('Hidden Power', {}, {type: h.type, basePower: h.bp});
         Object.assign(base, {type: h.type, bp: h.bp, cat: mv.category, note: `Hidden Power ${h.type}, power ${h.bp} (from its IVs).`, hpType: h.type});
+      } else if (/^Hidden Power /.test(nm)) {
+        // EK gives trainers typed Hidden Powers (HP Grass, HP Ice...) as their own moves: that type, power 70
+        Object.assign(base, {note: `${nm}: its own move in EK, ${mv.type} type, power ${mv.bp}.`, hpType: mv.type});
       } else if (nm === 'Revenge' && opt.theirs) {
         mv = mkMove(nm, {}, {basePower: mv.bp * 2}); base.note = 'Shown at double power: it moves last, after you hit it.';
       }
@@ -172,7 +175,7 @@
   function aiPicks(theirs, t, flags) {
     const ok = theirs.filter(z => !z.err && !useless(z, t));
     if (!(flags & 2)) return ok.map(z => ({z, why: 'random'}));
-    const kind = z => { const n = fixMove(z.name).replace(/^Hidden Power.*/, 'Hidden Power'); return z.status ? 'status' : AI_DYN.includes(n) ? 'dyn' : AI_DISC.includes(n) ? 'disc' : 'dmg'; };
+    const kind = z => { const n = fixMove(z.name); return z.status ? 'status' : AI_DYN.includes(n) ? 'dyn' : AI_DISC.includes(n) ? 'disc' : 'dmg'; };
     const killers = ok.filter(z => (kind(z) === 'dmg' || (kind(z) === 'disc' && !/Explosion|Self-Destruct/.test(z.name))) && z.kills > 0);
     const sure = killers.filter(z => z.kills === z.n);
     if (sure.length) return sure.map(z => ({z, why: 'kill', p: 1}));
@@ -246,7 +249,9 @@
     return best.idx >= 0 ? {idx: best.idx, phase: 2, move: best.move} : null;
   }
 
-  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower};
+  // doubles: 'foes' = hits both foes (half damage while both are up, Gen 3 MOVE_TARGET_BOTH); 'all' = hits everyone else, partner too (full damage)
+  function spreadOf(name) { let m; try { m = mkMove(fixMove(name)); } catch (e) { return null; } return m.target === 'allAdjacentFoes' ? 'foes' : m.target === 'allAdjacent' ? 'all' : null; }
+  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower, spreadOf};
   if (typeof module !== 'undefined') module.exports = root.EKLogic;
 })(typeof window !== 'undefined' ? window : globalThis);
 // EK battle solver. Plans a whole trainer fight turn by turn on the real EK damage calc and a model of the Gen 3 trainer AI.
@@ -377,11 +382,12 @@
   const calcSt = s => s === 'brn' || s === 'par' || s === 'psn' || s === 'tox' || s === 'slp' ? (s === 'tox' ? 'tox' : s) : '';
   // every move both ways for my mon i (level lv) vs their mon j in a given context
   function matchup(M, i, lv, j, cx) {
-    const key = [i, lv, j, cx.sig || '', bkey(cx.mb), bkey(cx.fb), cx.ms || '', cx.fs || '', cx.mR ? 1 : 0, cx.mL ? 1 : 0, cx.fR ? 1 : 0, cx.fL ? 1 : 0, cx.mp ? 1 : 0, cx.fp ? 1 : 0].join('|');
+    const key = [i, lv, j, cx.sig || '', bkey(cx.mb), bkey(cx.fb), cx.ms || '', cx.fs || '', cx.mR ? 1 : 0, cx.mL ? 1 : 0, cx.fR ? 1 : 0, cx.fL ? 1 : 0, cx.mp ? 1 : 0, cx.fp ? 1 : 0, cx.dbl ? 'D' : ''].join('|');
     let r = M.cache.get(key); if (r) return r;
     M.calls++;
     const mx = maxHPAt(M, i, lv), fmx = M.fmx[j];
     const f = Object.assign({}, M.field, {myReflect: cx.mR, myLightScreen: cx.mL, foeReflect: cx.fR, foeLightScreen: cx.fL});
+    if (cx.dbl != null) f.doubles = !!cx.dbl;   // doubles: spread moves at half and screens at 2/3 while both defenders are up
     const run = L.run(meIn(M, i, lv, {boosts: cx.mb, status: calcSt(cx.ms), curHP: cx.mp ? Math.floor(mx / 3) : undefined, item: cx.it, moves: cx.mvs}),
       foeIn(M.foes[j], {boosts: cx.fb, status: calcSt(cx.fs), curHP: cx.fp ? Math.floor(fmx / 3) : undefined}), f);
     const prep = (arr, mine, attacker) => arr.map((z, k) => {
@@ -391,7 +397,7 @@
       const ab = attacker.ability || '';
       if (acc) { if (ab === 'Compound Eyes') acc *= 1.3; if (ab === 'Hustle' && PHYS.includes(z.type)) acc *= 0.8; }
       const o = {k, name: z.name, nm, type: z.type, prio: z.prio || 0, err: !!z.err, status: !!z.status && !z.reactive, e, acc: acc ? Math.min(100, acc) / 100 : 1, never: !acc,
-        phys: PHYS.includes(z.type), hc: HIGH_CRIT.has(nm), disc: AI_DISC.has(nm), dyn: AI_DYN.has(nm.replace(/^Hidden Power.*/, 'Hidden Power')), pp: meta.pp || 99};
+        phys: PHYS.includes(z.type), hc: HIGH_CRIT.has(nm), disc: AI_DISC.has(nm), dyn: AI_DYN.has(nm), pp: meta.pp || 99};
       if (z.reactive) { o.status = false; o.counter = e.counter; }
       if (!o.err && !o.status && z.rolls) {
         let w = null;
@@ -446,24 +452,20 @@
 
   // ---------------- the trainer AI ----------------
   // returns [[k, p]] over their moves, for their mon j choosing against my mon i at exact HP h
-  function aiDist(M, S, i, j, h, U) {
-    const tgtSt = S.ms[i], ab = M.team[i].ability || '', ty = M.myTypes[i];
-    const meFaster = U.sMe > U.sFoe;
-    const fhp = mean(S.fh[j]), fpct = 100 * fhp / M.fmx[j];
-    let band = U.bands; if (!band) { const set = new Set(); for (const z of U.theirs) if (z.sim) for (const r of z.sim) set.add(r); band = U.bands = [...set].sort((a, b) => a - b); }
-    let hb = 0; while (hb < band.length && band[hb] < h) hb++;
-    const key = [i, S.lv[i], j, hb, bkey(S.stg), bkey(S.fstg), S.stg.acc || 0, tgtSt, S.fs[j], S.flock, S.fturn === 0 ? 1 : 0, S.bturn === 0 ? 1 : 0, Math.round(fpct / 5), S.scr.fR > 0 ? 1 : 0, S.scr.fL > 0 ? 1 : 0, S.fd.filter(Boolean).length, S.lastPhys || 0].join('|');
-    let d = M.aiCache.get(key); if (d) return d;
-    const th = U.theirs, flags = M.ai;
-    const ok = th.map((z, k) => {
+  function aiOk(S, U) {
+    return U.theirs.map((z, k) => {
       if (z.err) return false;
       if (S.flock >= 0 && S.flock !== k) return false;            // Choice Band lock
       if (z.e.first && S.fturn > 0) return false;                  // Fake Out only works on its first turn out
       return true;
     });
-    const usable = th.filter((z, k) => ok[k]);
-    if (!usable.length) { d = []; M.aiCache.set(key, d); return d; }
-    const N = 64, R = rng(hash(key)), tally = new Map();
+  }
+  // one draw of EK's AI scripts for their mon j against my mon i at HP h: every move's score (fresh simulated rolls each time, like the game)
+  function aiScore(M, S, i, j, h, U, ok, R) {
+    const tgtSt = S.ms[i], ab = M.team[i].ability || '', ty = M.myTypes[i];
+    const meFaster = U.sMe > U.sFoe;
+    const fhp = mean(S.fh[j]), fpct = 100 * fhp / M.fmx[j];
+    const th = U.theirs, flags = M.ai;
     const r256 = () => Math.floor(R() * 256);
     const statusBad = z => {
       const st = z.e.st; if (!st) return false;
@@ -474,63 +476,79 @@
       if (st === 'brn' && ty.includes('Fire')) return true;
       return false;
     };
+    const sc = th.map(() => 100);
+    // simulated damage roll per move (85..100), no crits: what the AI uses to "see" a kill and its strongest move
+    const sim = th.map(z => z.sim ? z.sim[Math.floor(R() * 16)] : z.nc ? z.mean : 0);
+    let best = 0;
+    th.forEach((z, k) => { if (ok[k] && z.nc && !z.disc && !z.dyn && !z.immune) best = Math.max(best, z.half ? 0 : sim[k]); });
+    th.forEach((z, k) => {
+      if (!ok[k]) return;
+      const e = z.e;
+      if (flags & 1) { // check bad move
+        if (z.nc && z.immune) sc[k] -= 10;
+        if (statusBad(z)) sc[k] -= 10;
+        if (e.tb && Object.keys(e.tb).some(st => (S.stg[st] || 0) <= -6) && !e.dmgTb) sc[k] -= 10;
+        if (e.tb && NO_DROP.includes(ab) && !e.dmgTb) sc[k] -= 10;
+        if (e.tb && e.tb.atk && ab === 'Hyper Cutter' && !e.dmgTb) sc[k] -= 10;
+        if (e.sb && Object.keys(e.sb).every(st => (S.fstg[st] || 0) >= 6)) sc[k] -= 10;
+        if (e.needSleep && tgtSt !== 'slp') sc[k] -= 8;
+        if (e.hl && fpct >= 100) sc[k] -= 8;
+        if (e.scr === 'R' && S.scr.fR > 0) sc[k] -= 8;
+        if (e.scr === 'L' && S.scr.fL > 0) sc[k] -= 8;
+        if (e.boom && S.fd.filter(x => !x).length <= 1) sc[k] -= 10;
+        if (e.boom && ab === 'Damp') sc[k] -= 10;
+        if (z.nm === 'Leech Seed' && ty.includes('Grass')) sc[k] -= 10;
+        if (z.nm === 'Rest' && fpct >= 100) sc[k] -= 8;
+        if ((z.nm === 'Roar' || z.nm === 'Whirlwind') && M.team.length <= 1) sc[k] -= 10;
+        if (z.nm === 'Substitute' && fpct < 25) sc[k] -= 10;
+      }
+      if ((flags & 2) && z.nc && !z.immune) { // try to faint
+        const kills = !z.dyn && sim[k] >= h && !e.noKill;
+        if (kills) {
+          if (!e.boom) sc[k] += z.prio > 0 ? 6 : 4;
+        } else if (!z.disc && !z.dyn) {
+          if (sim[k] < best) sc[k] -= 1;
+          else if (L.eff(z.type, ty) >= 4 && r256() >= 80) sc[k] += 2;
+        }
+      }
+      if (flags & 4) { // check viability (the parts that matter most in EK)
+        if (e.st === 'par') { if (meFaster) { if (r256() >= 20) sc[k] += 3; } else if (fpct <= 70) sc[k] -= 1; }
+        if (e.sb && !e.boom) {
+          if (fpct >= 100 && (S.fstg.atk || 0) < 3) { if (r256() >= 128) sc[k] += 2; }
+          else if (fpct < 40) sc[k] -= 2; else if (fpct <= 70 && r256() >= 40) sc[k] -= 2;
+        }
+        if (e.hl) { if (fpct >= 70) sc[k] -= 3; else if (fpct < 30 && r256() >= 50) sc[k] += 2; }
+        if (e.boom) { if (fpct > 80) { if (r256() >= 50) sc[k] -= 3; } else if (fpct > 50 && !meFaster) { if (r256() >= 50) sc[k] -= 3; } else if (r256() >= 128) sc[k] += 1; }
+        if (e.counter) {
+          if (tgtSt === 'slp') sc[k] -= 1;
+          else if (S.lastPhys === (e.counter === 'phys' ? 1 : -1)) { if (r256() >= 100) sc[k] += 1; }
+          else if (S.lastPhys) sc[k] -= 1;
+        }
+        if (z.nm === 'Facade' && tgtSt) sc[k] += 1;   // EK AI bug: checks your status, not its own
+        if ((z.nm === 'Sleep Talk' || z.nm === 'Snore') && S.fs[j] !== 'slp') sc[k] -= 5;
+        if (z.nm === 'Rest') { if (fpct >= 50) sc[k] -= 3; }
+        if (e.tb && e.tb.spe && !e.dmgTb && !meFaster) sc[k] -= 3;
+      }
+      if ((flags & 8) && S.bturn === 0 && (e.sb || e.tb || e.st || e.scr) && !e.dmgTb) { if (r256() >= 80) sc[k] += 2; }
+      if ((flags & 16) && (RISKY.has(z.nm) || z.hc)) { if (r256() >= 128) sc[k] += 2; }
+    });
+    return sc;
+  }
+  function aiDist(M, S, i, j, h, U) {
+    const tgtSt = S.ms[i], ab = M.team[i].ability || '', ty = M.myTypes[i];
+    const meFaster = U.sMe > U.sFoe;
+    const fhp = mean(S.fh[j]), fpct = 100 * fhp / M.fmx[j];
+    let band = U.bands; if (!band) { const set = new Set(); for (const z of U.theirs) if (z.sim) for (const r of z.sim) set.add(r); band = U.bands = [...set].sort((a, b) => a - b); }
+    let hb = 0; while (hb < band.length && band[hb] < h) hb++;
+    const key = [i, S.lv[i], j, hb, bkey(S.stg), bkey(S.fstg), S.stg.acc || 0, tgtSt, S.fs[j], S.flock, S.fturn === 0 ? 1 : 0, S.bturn === 0 ? 1 : 0, Math.round(fpct / 5), S.scr.fR > 0 ? 1 : 0, S.scr.fL > 0 ? 1 : 0, S.fd.filter(Boolean).length, S.lastPhys || 0].join('|');
+    let d = M.aiCache.get(key); if (d) return d;
+    const th = U.theirs, flags = M.ai;
+    const ok = aiOk(S, U);
+    const usable = th.filter((z, k) => ok[k]);
+    if (!usable.length) { d = []; M.aiCache.set(key, d); return d; }
+    const N = 64, R = rng(hash(key)), tally = new Map();
     for (let s = 0; s < N; s++) {
-      const sc = th.map(() => 100);
-      // simulated damage roll per move (85..100), no crits: what the AI uses to "see" a kill and its strongest move
-      const sim = th.map(z => z.sim ? z.sim[Math.floor(R() * 16)] : z.nc ? z.mean : 0);
-      let best = 0;
-      th.forEach((z, k) => { if (ok[k] && z.nc && !z.disc && !z.dyn && !z.immune) best = Math.max(best, z.half ? 0 : sim[k]); });
-      th.forEach((z, k) => {
-        if (!ok[k]) return;
-        const e = z.e;
-        if (flags & 1) { // check bad move
-          if (z.nc && z.immune) sc[k] -= 10;
-          if (statusBad(z)) sc[k] -= 10;
-          if (e.tb && Object.keys(e.tb).some(st => (S.stg[st] || 0) <= -6) && !e.dmgTb) sc[k] -= 10;
-          if (e.tb && NO_DROP.includes(ab) && !e.dmgTb) sc[k] -= 10;
-          if (e.tb && e.tb.atk && ab === 'Hyper Cutter' && !e.dmgTb) sc[k] -= 10;
-          if (e.sb && Object.keys(e.sb).every(st => (S.fstg[st] || 0) >= 6)) sc[k] -= 10;
-          if (e.needSleep && tgtSt !== 'slp') sc[k] -= 8;
-          if (e.hl && fpct >= 100) sc[k] -= 8;
-          if (e.scr === 'R' && S.scr.fR > 0) sc[k] -= 8;
-          if (e.scr === 'L' && S.scr.fL > 0) sc[k] -= 8;
-          if (e.boom && S.fd.filter(x => !x).length <= 1) sc[k] -= 10;
-          if (e.boom && ab === 'Damp') sc[k] -= 10;
-          if (z.nm === 'Leech Seed' && ty.includes('Grass')) sc[k] -= 10;
-          if (z.nm === 'Rest' && fpct >= 100) sc[k] -= 8;
-          if ((z.nm === 'Roar' || z.nm === 'Whirlwind') && M.team.length <= 1) sc[k] -= 10;
-          if (z.nm === 'Substitute' && fpct < 25) sc[k] -= 10;
-        }
-        if ((flags & 2) && z.nc && !z.immune) { // try to faint
-          const kills = !z.dyn && sim[k] >= h && !e.noKill;
-          if (kills) {
-            if (!e.boom) sc[k] += z.prio > 0 ? 6 : 4;
-          } else if (!z.disc && !z.dyn) {
-            if (sim[k] < best) sc[k] -= 1;
-            else if (L.eff(z.type, ty) >= 4 && r256() >= 80) sc[k] += 2;
-          }
-        }
-        if (flags & 4) { // check viability (the parts that matter most in EK)
-          if (e.st === 'par') { if (meFaster) { if (r256() >= 20) sc[k] += 3; } else if (fpct <= 70) sc[k] -= 1; }
-          if (e.sb && !e.boom) {
-            if (fpct >= 100 && (S.fstg.atk || 0) < 3) { if (r256() >= 128) sc[k] += 2; }
-            else if (fpct < 40) sc[k] -= 2; else if (fpct <= 70 && r256() >= 40) sc[k] -= 2;
-          }
-          if (e.hl) { if (fpct >= 70) sc[k] -= 3; else if (fpct < 30 && r256() >= 50) sc[k] += 2; }
-          if (e.boom) { if (fpct > 80) { if (r256() >= 50) sc[k] -= 3; } else if (fpct > 50 && !meFaster) { if (r256() >= 50) sc[k] -= 3; } else if (r256() >= 128) sc[k] += 1; }
-          if (e.counter) {
-            if (tgtSt === 'slp') sc[k] -= 1;
-            else if (S.lastPhys === (e.counter === 'phys' ? 1 : -1)) { if (r256() >= 100) sc[k] += 1; }
-            else if (S.lastPhys) sc[k] -= 1;
-          }
-          if (z.nm === 'Facade' && tgtSt) sc[k] += 1;   // EK AI bug: checks your status, not its own
-          if ((z.nm === 'Sleep Talk' || z.nm === 'Snore') && S.fs[j] !== 'slp') sc[k] -= 5;
-          if (z.nm === 'Rest') { if (fpct >= 50) sc[k] -= 3; }
-          if (e.tb && e.tb.spe && !e.dmgTb && !meFaster) sc[k] -= 3;
-        }
-        if ((flags & 8) && S.bturn === 0 && (e.sb || e.tb || e.st || e.scr) && !e.dmgTb) { if (r256() >= 80) sc[k] += 2; }
-        if ((flags & 16) && (RISKY.has(z.nm) || z.hc)) { if (r256() >= 128) sc[k] += 2; }
-      });
+      const sc = aiScore(M, S, i, j, h, U, ok, R);
       let top = -1e9; th.forEach((z, k) => { if (ok[k] && sc[k] > top) top = sc[k]; });
       const tied = []; th.forEach((z, k) => { if (ok[k] && sc[k] === top) tied.push(k); });
       for (const k of tied) tally.set(k, (tally.get(k) || 0) + 1 / tied.length / N);
@@ -539,6 +557,29 @@
     const tot = d.reduce((s, x) => s + x[1], 0); d = d.map(x => [x[0], x[1] / tot]);
     M.aiCache.set(key, d);
     return d;
+  }
+  // doubles (Gen 3 ChooseMoveOrAction_Doubles): for each of your mons it can hit, the AI scores its moves with fresh simulated rolls
+  // and keeps its top move (ties random); then it targets whichever of your mons gave the highest top score (ties random).
+  // tgs: [{i, h, U, S}] your mons on the field (S carries that mon's boosts and status). Returns [{t, k, p}] (t = index into tgs).
+  function aiPair(M, j, tgs, N) {
+    N = N || 256;
+    const seed = JSON.stringify([j, tgs.map(g => [g.i, g.h, bkey(g.S.stg), g.S.ms[g.i], g.U.sMe]), bkey(tgs[0].S.fstg), tgs[0].S.fs[j], tgs[0].S.fturn, tgs[0].S.bturn, Math.round(mean(tgs[0].S.fh[j]))]);
+    const R = rng(hash(seed)), tally = new Map(), oks = tgs.map(g => aiOk(g.S, g.U));
+    for (let s = 0; s < N; s++) {
+      let bestT = -1e9, cand = [];
+      tgs.forEach((g, gi) => {
+        const ok = oks[gi]; if (!ok.some(Boolean)) return;
+        const sc = aiScore(M, g.S, g.i, j, g.h, g.U, ok, R);
+        let top = -1e9; sc.forEach((v, k) => { if (ok[k] && v > top) top = v; });
+        const tied = []; sc.forEach((v, k) => { if (ok[k] && v === top) tied.push(k); });
+        const k = tied[Math.floor(R() * tied.length)];
+        if (top > bestT) { bestT = top; cand = [[gi, k]]; } else if (top === bestT) cand.push([gi, k]);
+      });
+      if (!cand.length) continue;
+      const [gi, k] = cand[Math.floor(R() * cand.length)], key = gi + ':' + k;
+      tally.set(key, (tally.get(key) || 0) + 1 / N);
+    }
+    return [...tally.entries()].map(([key, p]) => { const q = key.split(':'); return {t: +q[0], k: +q[1], p}; }).sort((a, b) => b.p - a.p);
   }
   // Gen 3 switch AI after your move lands: absorbers / immune or resisting mons with a super-effective move
   function switchChance(M, S, i, j, U) {
@@ -1685,7 +1726,7 @@
     return team;
   }
 
-  const API = {build, start, step, actions, solve, replay, cost, run, rate, alts, summarise, variants, grade, aiDist, matchup, E};
+  const API = {build, start, step, actions, solve, replay, cost, run, rate, alts, summarise, variants, grade, aiDist, aiPair, matchup, E};
   root.EKSolve = API;
   // web worker entry
   if (typeof WorkerGlobalScope !== 'undefined' && typeof importScripts === 'function') {

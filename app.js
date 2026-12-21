@@ -97,9 +97,12 @@
       const dt = def.types || typesOf(def.name);
       if (nm === 'Psywave') return fixedLine(base, def, eff('Psychic', dt) === 0 ? 0 : att.level);
       if (nm === 'Super Fang') return fixedLine(base, def, Math.max(1, Math.floor(def.curHP() / 2)));
-      if (/^Hidden Power/.test(nm)) {
+      if (nm === 'Hidden Power') {
         const h = hiddenPower(att.ivs); mv = mkMove('Hidden Power', {}, {type: h.type, basePower: h.bp});
         Object.assign(base, {type: h.type, bp: h.bp, cat: mv.category, note: `Hidden Power ${h.type}, power ${h.bp} (from its IVs).`, hpType: h.type});
+      } else if (/^Hidden Power /.test(nm)) {
+        // EK gives trainers typed Hidden Powers (HP Grass, HP Ice...) as their own moves: that type, power 70
+        Object.assign(base, {note: `${nm}: its own move in EK, ${mv.type} type, power ${mv.bp}.`, hpType: mv.type});
       } else if (nm === 'Revenge' && opt.theirs) {
         mv = mkMove(nm, {}, {basePower: mv.bp * 2}); base.note = 'Shown at double power: it moves last, after you hit it.';
       }
@@ -172,7 +175,7 @@
   function aiPicks(theirs, t, flags) {
     const ok = theirs.filter(z => !z.err && !useless(z, t));
     if (!(flags & 2)) return ok.map(z => ({z, why: 'random'}));
-    const kind = z => { const n = fixMove(z.name).replace(/^Hidden Power.*/, 'Hidden Power'); return z.status ? 'status' : AI_DYN.includes(n) ? 'dyn' : AI_DISC.includes(n) ? 'disc' : 'dmg'; };
+    const kind = z => { const n = fixMove(z.name); return z.status ? 'status' : AI_DYN.includes(n) ? 'dyn' : AI_DISC.includes(n) ? 'disc' : 'dmg'; };
     const killers = ok.filter(z => (kind(z) === 'dmg' || (kind(z) === 'disc' && !/Explosion|Self-Destruct/.test(z.name))) && z.kills > 0);
     const sure = killers.filter(z => z.kills === z.n);
     if (sure.length) return sure.map(z => ({z, why: 'kill', p: 1}));
@@ -246,7 +249,9 @@
     return best.idx >= 0 ? {idx: best.idx, phase: 2, move: best.move} : null;
   }
 
-  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower};
+  // doubles: 'foes' = hits both foes (half damage while both are up, Gen 3 MOVE_TARGET_BOTH); 'all' = hits everyone else, partner too (full damage)
+  function spreadOf(name) { let m; try { m = mkMove(fixMove(name)); } catch (e) { return null; } return m.target === 'allAdjacentFoes' ? 'foes' : m.target === 'allAdjacent' ? 'all' : null; }
+  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower, spreadOf};
   if (typeof module !== 'undefined') module.exports = root.EKLogic;
 })(typeof window !== 'undefined' ? window : globalThis);
 // Browser port of eksav.py (+ badge read from eksav_edit.py). parseSave(ArrayBuffer, T) -> {trainer, save_index, badges, party, boxes}
@@ -1565,10 +1570,13 @@ function step(dir) {
 }
 function beatToggle() {
   const t = D.trainers[st.ti]; const was = beaten(t.n);
-  st.run.beat[t.n] = was ? -Date.now() : Date.now(); touchRun();
+  st.run.beat[t.n] = was ? -Date.now() : Date.now();
+  if (t.tp != null) st.run.beat[D.trainers[t.tp].n] = st.run.beat[t.n];   // a tag pair is one fight
+  touchRun();
   if (was) { renderBattle(); return; }
   const k0 = splitIdx(st.ti), isLeader = D.splits[k0] && D.splits[k0].leader === st.ti, big = isLeader || isBoss(t);
-  const n = nextVisible(st.ti, 1);
+  let n = nextVisible(st.ti, 1);
+  if (n != null && n === t.tp) n = nextVisible(n, 1);
   const go = () => {
     if (n != null) { st.ti = n; mem.showTrainer = false; touchState(); }
     else toast(`Beat ${t.n} · that was the last trainer!`);
@@ -1697,7 +1705,7 @@ function levelRow(me) {
 function renderBattle() { if (st.tab === 'plans') renderPlans(); else renderQuick(); }
 function trainerHead(t, withBeat) {
   const f = fieldOf(t), isB = beaten(t.n), cap = leaderCap(t);
-  const extra = [f.weather ? (f.weather === 'Sun' ? '☀ Sun' : f.weather === 'Rain' ? '☂ Rain' : f.weather === 'Hail' ? '❄ Hail' : '≋ Sand') : '', t.d ? 'Doubles' : '', !withBeat && cap ? `cap ${cap}` : ''].filter(Boolean);
+  const extra = [f.weather ? (f.weather === 'Sand' ? 'Sandstorm' : f.weather) : '', t.tp != null ? 'Tag battle' : t.d ? 'Doubles' : '', !withBeat && cap ? `cap ${cap}` : ''].filter(Boolean);
   return `<div class="th${withBeat ? '' : ' thp'}${isB && withBeat ? ' done' : ''}${mem.enter === 'next' ? ' enter' : ''}">
     <div class="thnav"><button class="navb" data-act="prev" aria-label="Previous trainer">‹</button>
       <button class="tname" data-act="pick"><span class="n">${esc(t.n.replace(/ @ .*$/, ''))}</span><span class="a">${esc(t.a)}${extra.length ? ' · ' + extra.join(' · ') : ''} ▾</span></button>
@@ -1722,7 +1730,7 @@ function foeOrder(t, me) {
   }
   return {ord, rank, koList};
 }
-const posTag = (rk, j, t, koList, long) => rk != null ? `<span class="lead${rk === 0 ? ' nx1' : ' nxn'}">${rk === 0 ? (long ? 'COMES OUT NEXT' : 'NEXT') : ['', '2ND', '3RD', '4TH', '5TH', '6TH'][rk] || ''}</span>` : !koList.length && (j === 0 || (t.d && j === 1)) ? '<span class="lead">LEAD</span>' : '';
+const posTag = (rk, j, t, koList, long) => rk != null ? `<span class="lead${rk === 0 ? ' nx1' : ' nxn'}">${rk === 0 ? (long ? 'COMES OUT NEXT' : 'NEXT') : ['', '2ND', '3RD', '4TH', '5TH', '6TH'][rk] || ''}</span>` : !koList.length && (j === 0 || (t.d && t.tp == null && j === 1)) ? '<span class="lead">LEAD</span>' : '';
 function renderQuick() {
   const t = D.trainers[st.ti];
   const pend = pendingEnc(st.ti);
@@ -1737,23 +1745,35 @@ function renderQuick() {
   const totalXp = t.m.reduce((a, m) => a + m.x, 0);
   const dead = new Set(st.fainted[t.n] || []);
   const b = bat(t);
-  const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length;
+  const pn = t.tp != null ? D.trainers[t.tp].n : null, pb = pn ? bat(D.trainers[t.tp]) : {me: {}, foe: {}, f: {}};
+  const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length || b.dbl || pb.dbl || Object.keys(pb.foe).length || (pn && (st.fainted[pn] || []).length);
   h += trainerHead(t, true);
   if (st.plans[t.n]) h += `<button class="planlink" data-goplans>Battle plan for this fight <span>›</span></button>`;
   const {ord, rank, koList} = foeOrder(t, activeMon());
-  h += `<div class="foes q">`;
+  if (t.d) h += `<button class="dxopen" data-act="dbl"><b>Doubles calc</b><span>Both of theirs against both of yours, with the doubles AI</span><i>›</i></button>`;
+  h += `<div class="foes q">${quickCards(t, ord, rank, koList, dead)}</div>`;
+  // tag battle: the partner fights alongside, so their team is shown too
+  if (t.tp != null) {
+    const p = D.trainers[t.tp], pd = new Set(st.fainted[p.n] || []);
+    h += `<div class="tagh"><span class="mut">Tag battle: fights alongside</span><b>${esc(p.n.replace(/ \[Tag\]$/, '').replace(/ @ .*$/, ''))}</b><span class="mut">${t.ts === 0 ? 'on their right' : 'on their left'}</span></div>`;
+    h += `<div class="foes q">${quickCards(p, p.m.map((_, j) => j), {}, [], pd, t.tp)}</div>`;
+  }
+  h += `<p class="mut sm" style="margin:8px 4px 0">${t.d ? 'Tap a mon for the doubles calc' : 'Tap a mon to calc it'} · hold a move for what it does.</p>`;
+  h += `<div class="tot"><span>Total EXP <b>+${(totalXp + (t.tp != null ? D.trainers[t.tp].m.reduce((a, m) => a + m.x, 0) : 0)).toLocaleString()}</b></span>${touched ? '<button class="resetk" data-act="resetko">Reset fight</button>' : ''}</div>`;
+  $('#v-battle').innerHTML = h; mem.enter = null; applyTheme();
+}
+function quickCards(t, ord, rank, koList, dead, kot) {
+  let h = '';
   for (const j of ord) {
     const m = t.m[j];
-    h += `<article class="foe q${dead.has(j) ? ' dead' : ''}${rank[j] === 0 ? ' upnext' : ''}" data-j="${j}">${posTag(rank[j], j, t, koList)}
+    h += `<article class="foe q${dead.has(j) ? ' dead' : ''}${rank[j] === 0 ? ' upnext' : ''}" data-j="${j}"${kot != null ? ` data-kot="${kot}"` : ''}>${posTag(rank[j], j, t, koList)}
       <div class="qt">${spr(m.s, 36)}<div class="qn"><b>${esc(m.s)}</b><span class="lv">Lv${m.l}<i>+${m.x}</i></span></div>
         <button class="kobtn" data-act="ko" aria-label="${dead.has(j) ? 'Undo faint' : 'Mark fainted'}">${dead.has(j) ? '✕' : SKULL}</button></div>
       <div class="qm">${m.i ? `<span class="gi">◆ ${esc(m.i)}</span>` : ''}<span>${esc(m.a)} · ${esc(m.n)}</span></div>
       <div class="qmv">${m.m.map(x => { const inf = mvInfo(x), nm = String(x).replace(/[*?]$/, ''); const sh = shortMv(nm); return `<span class="qmc${sh.length > 11 ? ' xs' : sh.length > 9 ? ' s' : ''}" data-mvi="${esc(nm)}" style="background:${TYPE_C[inf ? inf.t : ''] || '#888'}">${esc(sh)}</span>`; }).join('')}</div>
       ${m.dz ? `<div class="qdz">${m.dz.map(esc).join(' · ')}</div>` : ''}</article>`;
   }
-  h += `</div><p class="mut sm" style="margin:8px 4px 0">Tap a mon to calc it · hold a move for what it does.</p>`;
-  h += `<div class="tot"><span>Total EXP <b>+${totalXp.toLocaleString()}</b></span>${touched ? '<button class="resetk" data-act="resetko">Reset fight</button>' : ''}</div>`;
-  $('#v-battle').innerHTML = h; mem.enter = null; applyTheme();
+  return h;
 }
 function renderPlans() {
   const t = D.trainers[st.ti];
@@ -1869,6 +1889,7 @@ function closeSheet() {
   if (sh.classList.contains('on')) { sh.classList.add('out'); clearTimeout(sheetT); sheetT = setTimeout(() => sh.classList.remove('out'), 190); }
   sh.classList.remove('on'); document.body.style.overflow = ''; closeMonPick();
   if (mem.calc) { mem.calc = null; if (st.calcOpen) { st.calcOpen = null; touchState(); } if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); }
+  if (mem.dbl) { mem.dbl = null; if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); }
   if (mem.afterClose) { const f = mem.afterClose; mem.afterClose = null; f(); }
   if (mem.needRender) { mem.needRender = false; rerender(); }
 }
@@ -2179,7 +2200,8 @@ function drawCalc(resultsOnly) {
   };
   const hpMini = (v, mx) => { const p = Math.max(0, Math.min(100, 100 * v / mx)); return `<div class="hpm"><i class="hb-${p > 50 ? 'g' : p > 20 ? 'y' : 'r'}" style="width:${p}%"></i></div>`; };
   const wx = f.weather ? `<div class="fldr"><span class="bch wx">${esc(f.weather === 'Sand' ? 'Sandstorm' : f.weather)}${V.field && V.field.weather === f.weather && V.field.wt > 0 && V.field.wt < 99 ? ` · ${V.field.wt} turn${V.field.wt === 1 ? '' : 's'} left` : ''}</span></div>` : '';
-  $('#cb').innerHTML = `${stageBar}<div class="cgrid"><div class="cmain"><div class="vs2 c">
+  const dback = t.d ? `<button class="dback" data-todbl>‹ Back to the doubles calc <span class="mut">this is one matchup on its own</span></button>` : '';
+  $('#cb').innerHTML = `${dback}${stageBar}<div class="cgrid"><div class="cmain"><div class="vs2 c">
     <div class="side2"><button class="whob" data-pick="me" aria-label="Change your mon">${spr(x.m.species, 34)}<span class="wn">${esc(label(x.m))}</span><span class="wc">▾</span></button>
       <div class="lvr"><span class="mut">Lv</span><button class="sb" data-lvd="-1" aria-label="Level down" ${cap && lv <= cap && !c.lvAt ? 'disabled' : ''}>−</button><input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}" aria-label="Level"><button class="sb" data-lvd="1" aria-label="Level up">+</button></div>
       ${lvNote ? `<div class="mut sm2">${lvNote}</div>` : ''}
@@ -2224,6 +2246,7 @@ function calcEvents(e) {
     else { const dd = new Set(st.fainted[t.n] || []); openMonPick(`${t.n.replace(/ @ .*$/, '')}'s team`, t.m.map((m, i) => ({id: String(i), sp: m.s, name: m.s, sub: `Lv${m.l}`, on: i === c.j, dim: dd.has(i)})), v => { c.at = null; c.j = +v; st.calcOpen = {n: t.n, j: c.j}; touchState(); drawCalc(); }); }
     return true;
   }
+  if (tg.closest('[data-todbl]')) { openDoubles(c.dblHome || t); return true; }
   const bsr = tg.closest('[data-bsrc]');
   if (bsr) { const same = c.info && c.info.kind === 'bsrc' && c.info.name === bsr.dataset.bsrc; c.info = same ? null : {kind: 'bsrc', name: bsr.dataset.bsrc}; drawInfo(); return true; }
   const ia = tg.closest('[data-ia]');
@@ -3634,6 +3657,457 @@ function labClick(tg) {
   if (tg.closest('[data-labnext]')) { mem.labQ = null; renderLab(); return true; }
   return false;
 }
+// ================= doubles calc: both of their mons against both of yours, at once
+// One fight = one trainer (Twins, Norman, Tate & Liza...) or a tag pair (two trainers who see you together, each sending only
+// their own mons), plus Steven on your side at the Space Center. Slots, HP, boosts and status are kept per fight.
+const DX_NODROP = ['Clear Body', 'Hyper Cutter', 'White Smoke'];
+const DX_RULES = [
+  ['Spread moves', 'Rock Slide, Surf, Heat Wave, Icy Wind, Razor Leaf and the like hit both foes at half damage while both are up, and full damage on a lone mon.'],
+  ['Hits everyone', 'Earthquake, Magnitude, Explosion and Self-Destruct also hit the user\'s partner, at full damage.'],
+  ['Screens', 'Reflect and Light Screen cut damage by a third, not half, while both mons on that side are up.'],
+  ['AI targets', 'Each foe scores its moves against each of your mons separately, with fresh rolls, then hits the mon where its best score is highest. A kill it can see beats everything. With no kill on either, the target is a coin flip.'],
+  ['AI kill check', 'It sees kills with spread moves at the halved damage, and never counts crits.'],
+  ['Retargeting', 'If its target faints before it moves, the hit goes to your other mon instead.'],
+  ['Lightning Rod', 'Draws single-target Electric moves from the other side, Thunder Wave included. No immunity in Gen 3: the Lightning Rod mon takes the hit. The AI doesn\'t see this coming.'],
+  ['Intimidate', 'Lowers the Attack of both mons on the other side when it comes in.'],
+  ['Plus and Minus', 'A Plus mon next to a Minus mon gets 1.5x Special Attack (counted here as +1 SpA, the same multiplier).'],
+  ['Follow Me', 'Moves at +3 priority; that turn, every single-target move from your side hits the Follow Me user.'],
+  ['Next mon', 'After a KO, the switch-in AI checks a random one of your two mons, so who comes in can depend on which it looked at. Shown as "if it reads X".'],
+  ['Tag battles', 'Each trainer only sends their own mons into their own slot. When one runs out, the other fights on alone.'],
+];
+
+function dblFight(t) {
+  if (t.tp == null) return {home: t, foes: [t], sides: null, ally: t.ally || null};
+  const i = TIDX[t.n], a = D.trainers[Math.min(i, t.tp)], b = D.trainers[Math.max(i, t.tp)];
+  const sw = !!((st.battle[a.n] || {}).dbl || {}).sw;
+  return {home: a, foes: [a, b], sides: sw ? [b, a] : [a, b], ally: a.ally || b.ally || null};
+}
+const dxDead = tt => new Set(st.fainted[tt.n] || []);
+const dxRef = (tt, j) => `${TIDX[tt.n]}:${j}`;
+function dxCfg(F) { const b = bat(F.home, true); return b.dbl || (b.dbl = {}); }
+// Steven's mons on your side (Space Center): treated like your own in the calc, but he picks his own moves
+function dxAlly(F, i) {
+  const m = F.ally && F.ally[i]; if (!m) return null;
+  return {k: 'ally:' + i, ally: true, m: {species: m.s, level: m.l, nature: m.n, ability: m.a, item: '', moves: m.m.slice(), status: ''}};
+}
+function dxMon(F, k) { if (!k) return null; if (k.startsWith('ally:')) return dxAlly(F, +k.slice(5)); return alive().find(x => x.k === k) || null; }
+// their two slots: what's stored, or the leads the first time; a slot whose mon fainted waits for you to say who came in
+function dxFoeSlots(F) {
+  const cfg = dxCfg(F);
+  if (!cfg.foe) {
+    if (F.sides) cfg.foe = F.sides.map(tt => { const dd = dxDead(tt), j = tt.m.findIndex((_, q) => !dd.has(q)); return j < 0 ? null : dxRef(tt, j); });
+    else { const tt = F.home, dd = dxDead(tt), al = tt.m.map((_, q) => q).filter(q => !dd.has(q)); cfg.foe = [al[0], al[1]].map(j => j == null ? null : dxRef(tt, j)); }
+  }
+  return [0, 1].map(s => {
+    const r = cfg.foe[s]; if (!r) return null;
+    const [ti, j] = r.split(':').map(Number), tt = D.trainers[ti];
+    if (!tt || !tt.m[j] || !F.foes.includes(tt) || (F.sides && F.sides[s] !== tt)) return null;
+    return {tt, ti, j, m: tt.m[j], dead: dxDead(tt).has(j)};
+  });
+}
+function dxMySlots(F) {
+  const cfg = dxCfg(F);
+  if (!cfg.me) {
+    const am = activeMon(), all = alive();
+    const k0 = am ? am.k : all[0] ? all[0].k : null;
+    const k1 = F.ally ? 'ally:0' : ((all.find(x => x.party && x.k !== k0) || all.find(x => x.k !== k0)) || {}).k || null;
+    cfg.me = [k0, k1];
+  }
+  return cfg.me.map(k => dxMon(F, k));
+}
+// who comes in when slot s loses its mon: the Gen 3 switch AI, once per mon of yours it might be reading (it picks one at random)
+function dxNext(F, fs, ms, s) {
+  const cur = fs[s]; if (!cur) return null;
+  const tt = cur.tt, dd = dxDead(tt), other = fs[1 - s];
+  const excl = new Set(dd); excl.delete(cur.j);
+  if (other && other.tt === tt && !other.dead) excl.add(other.j);
+  const left = tt.m.map((_, q) => q).filter(q => q !== cur.j && !excl.has(q));
+  if (!left.length) return {none: true, tt};
+  const w = fieldOf(F.home).weather, out = new Map();
+  const readers = ms.filter(Boolean);
+  for (const x of readers) {
+    const o = meInput(x, F.home);
+    const nx = L.nextMon(tt.m, excl, cur.j, {species: o.species, ability: o.ability}, w);
+    const j = nx && !excl.has(nx.idx) && nx.idx !== cur.j ? nx.idx : left[0];
+    const e = out.get(j) || {j, p: 0, reads: [], move: nx && nx.move};
+    e.p += 1 / readers.length; e.reads.push(label(x.m)); out.set(j, e);
+  }
+  return {tt, list: [...out.values()].sort((a, b) => b.p - a.p), left};
+}
+function dxInputs(F, fs, ms) {
+  const home = F.home, cfg = dxCfg(F), intim = cfg.intim !== false;
+  const foeI = fs.filter(s => s && !s.dead && s.m.a === 'Intimidate').length;
+  const meO = ms.map(x => x ? meInput(x, home) : null);
+  const myI = meO.filter(o => o && o.ability === 'Intimidate').length;
+  meO.forEach(o => { if (!o) return; o.src = {}; if (intim && foeI && !DX_NODROP.includes(o.ability)) { o.boosts = addB(o.boosts, {atk: -foeI}); o.src.atk = 'Intimidate'; } });
+  const plusMinus = arr => { const ab = arr.map(o => o && o.ability); arr.forEach((o, i) => { if (!o) return; const p = ab[1 - i]; if ((o.ability === 'Plus' && p === 'Minus') || (o.ability === 'Minus' && p === 'Plus')) { o.boosts = addB(o.boosts, {spa: 1}); o.src.spa = o.ability; } }); };
+  plusMinus(meO);
+  const foeO = fs.map(s => {
+    if (!s || s.dead) return null;
+    const o = foeInput(s.m, s.tt, s.j); o.src = {};
+    if (intim && myI && !DX_NODROP.includes(o.ability)) { o.boosts = addB(o.boosts, {atk: -myI}); o.src.atk = 'Intimidate'; }
+    return o;
+  });
+  plusMinus(foeO);
+  return {meO, foeO};
+}
+function dxField(F) {
+  const f = fieldOf(F.home), pf = bat(F.home).f;
+  if (pf.weather != null) f.weather = pf.weather || undefined;
+  return f;
+}
+// every move both ways for each of your mons against each of theirs. Your moves are halved as spread moves only while both of
+// theirs are up, and theirs only while both of yours are (Gen 3 checks the defending side). Same for screens.
+function dxRun(F, meO, foeO) {
+  const f0 = dxField(F), nF = foeO.filter(Boolean).length, nM = meO.filter(Boolean).length;
+  const R = [[null, null], [null, null]];
+  for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) {
+    if (!meO[a] || !foeO[b]) continue;
+    try {
+      const r1 = L.run(meO[a], foeO[b], Object.assign({}, f0, {doubles: nF === 2}));
+      const r2 = nF === nM ? r1 : L.run(meO[a], foeO[b], Object.assign({}, f0, {doubles: nM === 2}));
+      R[a][b] = {mine: r1.mine, theirs: r2.theirs, sMe: r1.sMe, sFoe: r1.sFoe, me: r1.me, foe: r1.foe};
+    } catch (e) { R[a][b] = {err: e.message}; }
+  }
+  return {R, f0, nF, nM};
+}
+// damage to the user's own partner (Earthquake, Explosion...): both sides of the field are that side
+function dxAllyHit(attO, defO, name, f0, theirSide) {
+  try {
+    const fl = L.fields({weather: f0.weather, badges: theirSide ? 0 : f0.badges, myReflect: f0.myReflect, myLightScreen: f0.myLightScreen, foeReflect: f0.foeReflect, foeLightScreen: f0.foeLightScreen});
+    const side = theirSide ? fl.foe.attackerSide : fl.me.attackerSide;
+    const fld = new window.calc.Field({weather: f0.weather || undefined, gameType: 'Singles', attackerSide: side, defenderSide: side});
+    return L.moveLine(L.mkMon(attO), L.mkMon(defO), name, fld, theirSide ? {theirs: true} : {});
+  } catch (e) { return null; }
+}
+// the trainer AI for each of their mons: EK's AI scripts (same scoring as the Plan finder), run once per target
+function dxAI(F, fs, ms, meO, foeO, run) {
+  const X = window.EKSolve;
+  if (!X) { if (!mem.dblSolverLoading) { mem.dblSolverLoading = true; loadSolverScript().then(() => { mem.dblSolverLoading = false; if (mem.dbl) drawDoubles(); }).catch(() => { mem.dblSolverLoading = false; }); } return null; }
+  const cfg = dxCfg(F), first = cfg.first !== false, f0 = run.f0;
+  const mine = [0, 1].filter(a => meO[a]);
+  if (!mine.length) return [null, null];
+  const team = mine.map(a => { const o = meO[a]; return {k: ms[a].k, name: label(ms[a].m), species: o.species, level: o.level, nature: o.nature, ivs: o.ivs, ability: o.ability, item: o.item || '', moves: o.moves, hp: null, status: ''}; });
+  const names = new Set(); team.forEach(m => m.moves.forEach(n => names.add(n)));
+  return [0, 1].map(b => {
+    const s = fs[b], fo = foeO[b]; if (!s || !fo) return null;
+    s.m.m.forEach(n => names.add(n));
+    const moveMeta = {}; for (const n of names) { const mi = moveInfo(n); moveMeta[L.fixMove(n)] = {acc: mi.acc, pp: mi.pp, prio: mi.prio}; }
+    try {
+      const M = X.build({trainer: {n: s.tt.n, w: f0.weather, b: s.tt.b, ai: s.tt.ai, d: 1, m: s.tt.m}, team, moveMeta, opts: {}});
+      const S0 = X.start(M, {}), dd = dxDead(s.tt);
+      const fmx = L.mkMon(Object.assign({}, fo, {curHP: undefined, hpPct: 100})).maxHP(), fh = fo.curHP != null ? Math.min(fmx, fo.curHP) : fmx;
+      const leads = fs.every(q => q && (F.sides ? q.j === 0 : q.j <= 1));
+      const tgs = mine.map((a, i) => {
+        const mo = meO[a], mx = L.mkMon(Object.assign({}, mo, {curHP: undefined})).maxHP(), h = mo.curHP != null ? Math.min(mx, mo.curHP) : mx;
+        const U = X.matchup(M, i, mo.level, s.j, {mb: mo.boosts || {}, fb: fo.boosts || {}, ms: mo.status || '', fs: fo.status || '', mR: !!f0.myReflect, mL: !!f0.myLightScreen,
+          fR: !!f0.foeReflect, fL: !!f0.foeLightScreen, dbl: run.nM === 2, mp: h <= mx / 3, fp: fh <= fmx / 3, sig: 'dbl'});
+        const S = Object.assign({}, S0, {stg: Object.assign({}, mo.boosts || {}), fstg: Object.assign({}, fo.boosts || {}), fs: S0.fs.slice(), fh: S0.fh.slice(), ms: S0.ms.slice(),
+          fd: s.tt.m.map((_, q) => dd.has(q)), fturn: first ? 0 : 1, bturn: first && leads ? 0 : 1, flock: -1, lastPhys: 0,
+          scr: {mR: f0.myReflect ? 5 : 0, mL: f0.myLightScreen ? 5 : 0, fR: f0.foeReflect ? 5 : 0, fL: f0.foeLightScreen ? 5 : 0}});
+        S.ms[i] = mo.status || ''; S.fs[s.j] = fo.status || ''; S.fh[s.j] = [[fh, 1]];
+        return {i, a, h, U, S};
+      });
+      const d = X.aiPair(M, s.j, tgs);
+      // chance per (their move, your mon)
+      const P = {}; for (const o of d) { const g = tgs[o.t], nm = g.U.theirs[o.k].name; (P[nm] = P[nm] || [0, 0])[g.a] += o.p; }
+      return P;
+    } catch (e) { return {err: e.message}; }
+  });
+}
+const dxPct = (v, mx) => Math.round(100 * v / mx);
+function dxCell(z, mine) {
+  if (!z || z.err) return {t: '?', c: ''};
+  if (z.status) return {t: z.reactive ? 'reactive' : 'status', c: 'mut'};
+  if (z.immune) return {t: 'no effect', c: 'mut'};
+  const a1 = dxPct(z.lo, z.mx), a2 = dxPct(z.hi, z.mx), r = a1 === a2 ? `${a1}%` : `${a1}–${a2}%`;
+  if (z.kills > 0) return {t: r, k: z.kills === z.n ? (mine ? 'OHKO' : 'KILLS') : `kills ${killTxt(z)}`, c: mine ? 'kg' : 'kr'};
+  if (z.critKills > 0) return {t: r, k: 'crit kills', c: mine ? '' : 'kc'};
+  const ko = (/(\d+)HKO/.exec(z.ko || '') || [])[1];
+  return {t: r, k: ko ? `${ko}HKO` : '', c: ''};
+}
+const dxLR = (arr) => arr.findIndex(o => o && /^Lightning ?rod$/i.test(o.ability || ''));
+function dxIsElec(z) { return z && !z.err && (z.type === 'Electric' || z.hpType === 'Electric'); }
+
+function openDoubles(t, focus) {
+  const F = dblFight(t);
+  mem.calc = null; if (st.calcOpen) st.calcOpen = null;
+  mem.dbl = {t: F.home, ed: null, info: null};
+  if (focus != null) {
+    const cfg = dxCfg(F), fs = dxFoeSlots(F), tt = focus.tt || t, ref = dxRef(tt, focus.j);
+    if (!fs.some(s => s && !s.dead && dxRef(s.tt, s.j) === ref) && !dxDead(tt).has(focus.j)) {
+      const s = F.sides ? F.sides.indexOf(tt) : fs.findIndex(q => !q || q.dead) >= 0 ? fs.findIndex(q => !q || q.dead) : 0;
+      if (s >= 0) cfg.foe[s] = ref;
+    }
+  }
+  touchState();
+  openSheet('Doubles calc', '<div id="db"></div>', () => drawDoubles());
+}
+function drawDoubles(partial) {
+  const d = mem.dbl; if (!d || !$('#db')) return;
+  const F = dblFight(d.t), cfg = dxCfg(F), fs = dxFoeSlots(F), ms = dxMySlots(F);
+  const {meO, foeO} = dxInputs(F, fs, ms), run = dxRun(F, meO, foeO), R = run.R;
+  const ai = dxAI(F, fs, ms, meO, foeO, run);
+  const myMax = meO.map(o => o ? L.mkMon(Object.assign({}, o, {curHP: undefined})).maxHP() : 0);
+  const foeMax = foeO.map(o => o ? L.mkMon(Object.assign({}, o, {curHP: undefined, hpPct: 100})).maxHP() : 0);
+  const myHP = meO.map((o, a) => o ? Math.min(myMax[a], o.curHP != null ? o.curHP : myMax[a]) : 0);
+  const foeHP = foeO.map((o, b) => o ? Math.min(foeMax[b], o.curHP != null ? o.curHP : foeMax[b]) : 0);
+  const spMe = [0, 1].map(a => { for (const b of [0, 1]) if (R[a][b] && R[a][b].sMe != null) return R[a][b].sMe; return null; });
+  const spFoe = [0, 1].map(b => { for (const a of [0, 1]) if (R[a][b] && R[a][b].sFoe != null) return R[a][b].sFoe; return null; });
+  const myName = a => ms[a] ? label(ms[a].m) : '';
+  const bar = (v, mx) => { const p = mx ? Math.max(0, Math.min(100, 100 * v / mx)) : 0; return `<div class="hpm"><i class="hb-${p > 50 ? 'g' : p > 20 ? 'y' : 'r'}" style="width:${p}%"></i></div>`; };
+  const chips = (o, side) => {
+    if (!o) return '';
+    const out = Object.entries(o.boosts || {}).filter(([, v]) => v).map(([k, v]) => `<span class="bch ${v < 0 ? 'neg' : 'pos'}">${STATN[STATK.indexOf(k)]} ${v > 0 ? '+' : '−'}${Math.abs(v)}${o.src && o.src[k] ? ` <small>${o.src[k]}</small>` : ''}</span>`);
+    if (o.status) out.push(`<span class="bch st">${esc(ST_NAME[o.status] || o.status)}</span>`);
+    const f0 = run.f0, scr = side === 'me' ? [['myReflect', 'Reflect'], ['myLightScreen', 'Light Screen']] : [['foeReflect', 'Reflect'], ['foeLightScreen', 'Light Screen']];
+    for (const [k, n] of scr) if (f0[k]) out.push(`<span class="bch scr">${n}</span>`);
+    return out.length ? `<div class="bchs">${out.join('')}</div>` : '';
+  };
+
+  // ---- results (redrawn alone while you type an HP)
+  const lrMe = dxLR(meO), lrFoe = dxLR(foeO);
+  const RB = b => R[0][b] && R[0][b].theirs ? R[0][b] : R[1][b] && R[1][b].theirs ? R[1][b] : {theirs: []};
+  let res = '';
+  // turn order
+  const ord = [];
+  [0, 1].forEach(a => { if (meO[a] && spMe[a] != null) ord.push({n: myName(a), s: spMe[a], me: 1}); });
+  [0, 1].forEach(b => { if (foeO[b] && spFoe[b] != null) ord.push({n: fs[b].m.s, s: spFoe[b], me: 0}); });
+  ord.sort((x, y) => y.s - x.s);
+  if (ord.length > 1) res += `<div class="dxord"><span class="mut">Turn order</span>${ord.map((o, i) => `<span class="dxo ${o.me ? 'me' : 'th'}">${esc(o.n)} <b>${o.s}</b></span>${i < ord.length - 1 ? `<i>${ord[i + 1].s === o.s ? '=' : '›'}</i>` : ''}`).join('')}</div>`;
+
+  // their side
+  let th = '';
+  [0, 1].forEach(b => {
+    const s = fs[b], fo = foeO[b]; if (!s || !fo) return;
+    const P = ai && ai[b] && !ai[b].err ? ai[b] : null;
+    const mvs = s.m.m.map(n => String(n).replace(/[*?]$/, ''));
+    const rows = mvs.map((n, k) => {
+      const sp = L.spreadOf(n), zAny = RB(b).theirs[k];
+      const name = zAny ? zAny.name : n;
+      const pp = P ? (P[name] || [0, 0]) : [0, 0], all = pp[0] + pp[1];
+      const cells = [0, 1].map(a => {
+        if (!meO[a]) return '<td class="mut">—</td>';
+        let z = R[a][b] && R[a][b].theirs && R[a][b].theirs[k], redir = '';
+        if (!sp && lrMe >= 0 && lrMe !== a && dxIsElec(z)) { z = R[lrMe][b] && R[lrMe][b].theirs[k]; redir = `<div class="dxr">drawn to ${esc(myName(lrMe))}</div>`; }
+        const c = dxCell(z, false), p = sp ? 0 : pp[a];
+        return `<td class="${c.c}${p >= 0.05 ? ' on' : ''}">${p > 0 ? `<b class="dxp">${p < 0.01 ? '<1' : Math.round(100 * p)}% likely</b>` : ''}<span>${c.t}</span>${c.k ? `<em>${c.k}</em>` : ''}${redir}</td>`;
+      }).join('');
+      let extra = '';
+      if (sp === 'all') {
+        const pb = 1 - b; if (foeO[pb]) { const z = dxAllyHit(fo, foeO[pb], n, run.f0, true); if (z && !z.status && !z.err) extra = `<tr class="dxx"><td colspan="3">Also hits ${esc(fs[pb].m.s)} ${z.immune ? '(no effect)' : `${dxPct(z.lo, z.mx)}–${dxPct(z.hi, z.mx)}%${z.kills ? `, ${z.kills === z.n ? 'KO' : 'kills ' + killTxt(z)}` : ''}`}</td></tr>`; }
+      }
+      return `<tr class="${all >= 0.05 ? 'lk' : ''}"><th>${mchip(shortMv(n))}${sp ? `<small>${sp === 'all' ? 'hits all' : 'both'}${sp && all > 0 ? ` · <b>${all < 0.01 ? '<1' : Math.round(100 * all)}%</b>` : ''}</small>` : ''}</th>${cells}</tr>${extra}`;
+    }).join('');
+    // the two most likely things it does
+    let lik = '';
+    if (P) {
+      const outs = [];
+      mvs.forEach((n, k) => { const zA = RB(b).theirs[k], nm = zA ? zA.name : n, pp = P[nm] || [0, 0], sp = L.spreadOf(n);
+        if (sp) { if (pp[0] + pp[1] > 0) outs.push({t: `${shortMv(nm)} (${sp === 'all' ? 'hits all' : 'both'})`, p: pp[0] + pp[1]}); }
+        else [0, 1].forEach(a => { if (pp[a] > 0) { const rd = lrMe >= 0 && lrMe !== a && dxIsElec(zA); outs.push({t: `${shortMv(nm)} → ${myName(a)}${rd ? ` (drawn to ${myName(lrMe)})` : ''}`, p: pp[a]}); } }); });
+      outs.sort((x, y) => y.p - x.p);
+      lik = outs.length ? `<div class="dxlik"><span class="mut">Likely</span> ${outs.slice(0, 3).map(o => `<b>${esc(o.t)}</b> ${Math.round(100 * o.p)}%`).join(' · ')}</div>` : '';
+    } else if (ai && ai[b] && ai[b].err) lik = `<div class="dxlik mut">AI odds unavailable here</div>`;
+    else lik = `<div class="dxlik mut">Working out their AI…</div>`;
+    th += `<div class="dxt"><div class="dxth">${spr(s.m.s, 28)}<b>${esc(s.m.s)}</b><span class="mut">${F.sides ? esc(s.tt.n.replace(/ \[Tag\]$/, '').replace(/ @ .*$/, '')) : b ? 'right' : 'left'}</span></div>${lik}
+      <table class="dxg"><thead><tr><th></th>${[0, 1].map(a => `<th>${ms[a] ? `vs ${esc(myName(a))}` : '—'}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  });
+  // your side
+  let mi = '';
+  [0, 1].forEach(a => {
+    const x = ms[a], mo = meO[a]; if (!x || !mo) return;
+    const mvs = mo.moves;
+    const rows = mvs.map((n, k) => {
+      const sp = L.spreadOf(n);
+      const cells = [0, 1].map(b => {
+        if (!foeO[b]) return '<td class="mut">—</td>';
+        let z = R[a][b] && R[a][b].mine && R[a][b].mine[k], redir = '';
+        if (!sp && lrFoe >= 0 && lrFoe !== b && dxIsElec(z)) { z = R[a][lrFoe] && R[a][lrFoe].mine[k]; redir = `<div class="dxr">drawn to ${esc(fs[lrFoe].m.s)}</div>`; }
+        const c = dxCell(z, true);
+        return `<td class="${c.c}" ${x.ally ? '' : `data-dsingle="${a}:${b}"`}><span>${c.t}</span>${c.k ? `<em>${c.k}</em>` : ''}${redir}</td>`;
+      }).join('');
+      let extra = '';
+      if (sp === 'all' && meO[1 - a]) { const z = dxAllyHit(mo, meO[1 - a], n, run.f0, false); if (z && !z.status && !z.err) extra = `<tr class="dxx"><td colspan="3">Also hits your ${esc(myName(1 - a))} ${z.immune ? '(no effect)' : `${dxPct(z.lo, z.mx)}–${dxPct(z.hi, z.mx)}%${z.kills ? `, <b class="bad">${z.kills === z.n ? 'KOs it' : 'kills ' + killTxt(z)}</b>` : ''}`}</td></tr>`; }
+      return `<tr><th>${mchip(shortMv(n))}${sp ? `<small>${sp === 'all' ? 'hits all' : 'both'}</small>` : ''}</th>${cells}</tr>${extra}`;
+    }).join('');
+    mi += `<div class="dxt mine"><div class="dxth">${spr(x.m.species, 28)}<b>${esc(myName(a))}</b>${x.ally ? '<span class="mut">Steven picks his own moves</span>' : ''}</div>
+      <table class="dxg"><thead><tr><th></th>${[0, 1].map(b => `<th>${foeO[b] ? `vs ${esc(fs[b].m.s)}` : '—'}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  });
+  // partner moves that change who gets hit or how hard
+  const pn = [];
+  [0, 1].forEach(b => {
+    const s = fs[b]; if (!s || s.dead) return;
+    const P = ai && ai[b] && !ai[b].err ? ai[b] : null, ch = n => { const v = P && P[n]; const p = v ? v[0] + v[1] : 0; return p > 0 ? ` (${Math.round(100 * p)}% this turn)` : ''; };
+    const mv = s.m.m.map(n => String(n).replace(/[*?]$/, ''));
+    if (mv.includes('Follow Me')) pn.push(`<b>${esc(s.m.s)}</b> has Follow Me${ch('Follow Me')}: it goes first (+3) and your single-target moves all hit it that turn.`);
+    if (mv.includes('Helping Hand')) pn.push(`<b>${esc(s.m.s)}</b> has Helping Hand${ch('Helping Hand')}: goes first (+5) and its partner hits 1.5x harder that turn.`);
+  });
+  if (lrFoe >= 0) pn.push(`<b>${esc(fs[lrFoe].m.s)}</b> has Lightning Rod: your single-target Electric moves at its partner go to it instead (already shown below).`);
+  if (lrMe >= 0) pn.push(`Your <b>${esc(myName(lrMe))}</b> has Lightning Rod: their Electric moves at your other mon go to it (already shown below).`);
+  if (pn.length) res += `<div class="dxnote">${pn.map(x => `<div>${x}</div>`).join('')}</div>`;
+  res += `<div class="dxcols"><div><div class="rh">What they'll do <span class="mut">AI chance · damage to you</span></div>${th || '<div class="empty">No foe on the field</div>'}</div>
+    <div><div class="rh">What you can do <span class="mut">tap a cell for the full calc</span></div>${mi || '<div class="empty">Pick your mons</div>'}</div></div>`;
+  // who comes in next
+  let nx = '';
+  [0, 1].forEach(s => {
+    if (!fs[s] || fs[s].dead) return;
+    const r = dxNext(F, fs, ms, s); if (!r) return;
+    const who = esc(fs[s].m.s);
+    if (r.none) { const o = fs[1 - s]; nx += `<div class="nxc"><span class="mut">If you KO ${who} →</span><span>${F.sides ? `${esc(r.tt.n.replace(/ \[Tag\]$/, ''))} is out of mons${o && !o.dead ? `: ${esc(o.m.s)} fights on alone` : ''}` : 'nobody left to send: that slot stays empty'}</span></div>`; return; }
+    nx += `<div class="nxc"><span class="mut">If you KO ${who} →</span>${r.list.map(e => `${spr(r.tt.m[e.j].s, 26)}<b>${esc(r.tt.m[e.j].s)}</b>${r.list.length > 1 ? `<span class="mut">if it reads ${esc(e.reads.join(' / '))}</span>` : ''}`).join('<span class="mut">or</span>')}</div>`;
+  });
+  if (!F.sides && fs[0] && fs[1] && !fs[0].dead && !fs[1].dead) {
+    const tt = fs[0].tt, dd = dxDead(tt), w = run.f0.weather, readers = ms.filter(Boolean), pairs = new Map();
+    for (const x0 of readers) for (const x1 of readers) {
+      const o0 = meInput(x0, F.home), o1 = meInput(x1, F.home), ex = new Set(dd); ex.add(fs[1].j);
+      const n0 = L.nextMon(tt.m, ex, fs[0].j, {species: o0.species, ability: o0.ability}, w); if (!n0 || ex.has(n0.idx) || n0.idx === fs[0].j) continue;
+      const ex2 = new Set(dd); ex2.add(fs[0].j); ex2.add(n0.idx);
+      const n1 = L.nextMon(tt.m, ex2, fs[1].j, {species: o1.species, ability: o1.ability}, w);
+      const k = n0.idx + ':' + (n1 && !ex2.has(n1.idx) && n1.idx !== fs[1].j ? n1.idx : -1);
+      pairs.set(k, (pairs.get(k) || 0) + 1 / (readers.length * readers.length));
+    }
+    if (pairs.size) nx += `<div class="nxc"><span class="mut">KO both in one turn →</span>${[...pairs.entries()].sort((a, b) => b[1] - a[1]).map(([k, p]) => { const [a, b] = k.split(':').map(Number);
+      return `<b>${esc(tt.m[a].s)}</b><span class="mut">left</span>${b >= 0 ? ` + <b>${esc(tt.m[b].s)}</b><span class="mut">right</span>` : ''}${pairs.size > 1 ? ` <span class="mut">${Math.round(100 * p)}%</span>` : ''}`; }).join('<span class="mut">or</span>')}</div>`;
+  }
+  if (nx) res += `<div class="rh">Who comes in next</div>${nx}`;
+  res += `<details class="mods dxrules"><summary>Doubles rules this calc uses <span class="mut">▾</span></summary><dl>${DX_RULES.concat(F.ally ? [['Steven', 'Steven\'s mons are on your side. The AI can target them, and the switch-in AI can read them.']] : []).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></details>`;
+  if (partial) {
+    $('#dxres').innerHTML = res;
+    $$('#db [data-dbar]').forEach(el => { const [side, i] = el.dataset.dbar.split(':'); el.outerHTML = side === 'm' ? bar(myHP[+i], myMax[+i]) : bar(foeHP[+i], foeMax[+i]); });
+    return;
+  }
+
+  // ---- the field: their two on top, yours below
+  const card = (side, s) => {
+    if (side === 'f') {
+      const q = fs[s];
+      if (!q || q.dead) {
+        const r = q ? dxNext(F, fs, ms, s) : null;
+        const own = F.sides ? [F.sides[s]] : F.foes, other = fs[1 - s];
+        const cands = [];
+        for (const tt of own) { const dd = dxDead(tt); tt.m.forEach((m, j) => { if (!dd.has(j) && !(other && !other.dead && other.tt === tt && other.j === j)) cands.push({tt, j, m}); }); }
+        const pred = r && r.list ? r.list : [];
+        cands.sort((x, y) => (pred.findIndex(e => e.j === y.j && r.tt === y.tt) >= 0) - (pred.findIndex(e => e.j === x.j && r.tt === x.tt) >= 0));
+        return `<div class="dxc thm empty2"><div class="dxwho">${q ? `${esc(q.m.s)} fainted. Who came in?` : 'Empty slot'}</div>
+          ${cands.length ? `<div class="dxch">${cands.map(c => { const pe = pred.find(e => e.j === c.j && r.tt === c.tt); return `<button class="dxpick${pe ? ' pr' : ''}" data-dfill="${s}|${dxRef(c.tt, c.j)}">${spr(c.m.s, 30)}<span>${esc(c.m.s)}</span>${pe ? `<em>${pe.p >= 0.99 ? 'next' : Math.round(100 * pe.p) + '%'}</em>` : ''}</button>`; }).join('')}</div>`
+            : `<div class="mut sm2">${F.sides ? 'This trainer is out of mons.' : 'No one left.'}</div>`}</div>`;
+      }
+      const o = foeO[s], ed = d.ed === 'f' + s;
+      return `<div class="dxc thm${ed ? ' ed' : ''}"><div class="dxh"><button class="whob" data-dpick="f${s}" aria-label="Change their mon">${spr(q.m.s, 32)}<span class="wn">${esc(q.m.s)} <span class="mut">${q.m.l}</span></span></button>
+          <button class="kobtn" data-dko="${s}" aria-label="Mark fainted">${SKULL}</button></div>
+        ${F.sides ? `<div class="dxown">${esc(q.tt.n.replace(/ \[Tag\]$/, '').replace(/ @ .*$/, ''))}</div>` : ''}
+        <div class="dxia"><button class="lnk" data-dia="it|${esc(q.m.i || '')}">${q.m.i ? esc(q.m.i) : 'No item'}</button> · <button class="lnk" data-dia="ab|${esc(q.m.a)}">${esc(q.m.a)}</button></div>
+        <div class="hpr"><span class="mut">HP</span><input class="hpin" type="number" inputmode="numeric" min="1" max="${foeMax[s]}" value="${foeHP[s]}" data-dhp="f${s}" aria-label="Their HP"><span class="mut">/ ${foeMax[s]}</span></div><div data-dbar="f:${s}">${bar(foeHP[s], foeMax[s])}</div>
+        ${chips(o, 'foe')}<button class="dxed" data-ded="f${s}">${ed ? 'Done' : 'Boosts & status'}</button></div>`;
+    }
+    const x = ms[s];
+    if (!x) return `<div class="dxc empty2"><button class="btn sm" data-dpick="m${s}">Pick your mon</button></div>`;
+    const o = meO[s], ed = d.ed === 'm' + s, lv = o.level, cap = leaderCap(F.home);
+    return `<div class="dxc mine${ed ? ' ed' : ''}"><div class="dxh"><button class="whob" data-dpick="m${s}" aria-label="Change your mon">${spr(x.m.species, 32)}<span class="wn">${esc(label(x.m))}</span></button></div>
+      ${x.ally ? `<div class="dxown">Steven's · Lv${lv}</div>` : `<div class="lvr"><span class="mut">Lv</span><button class="sb" data-dlv="${s}:-1" aria-label="Level down" ${cap && lv <= cap ? 'disabled' : ''}>−</button><b class="dxlv">${lv}</b><button class="sb" data-dlv="${s}:1" aria-label="Level up">+</button></div>`}
+      <div class="dxia">${o.item ? `<button class="lnk" data-dia="it|${esc(o.item)}">${esc(o.item)}</button> · ` : ''}<button class="lnk" data-dia="ab|${esc(o.ability || '')}">${esc(o.ability || '')}</button></div>
+      <div class="hpr"><span class="mut">HP</span><input class="hpin" type="number" inputmode="numeric" min="1" max="${myMax[s]}" value="${myHP[s]}" data-dhp="m${s}" aria-label="Your HP"><span class="mut">/ ${myMax[s]}</span></div><div data-dbar="m:${s}">${bar(myHP[s], myMax[s])}</div>
+      ${chips(o, 'me')}<button class="dxed" data-ded="m${s}">${ed ? 'Done' : 'Boosts & status'}</button></div>`;
+  };
+  // boosts and status editor for the card you opened
+  let edH = '';
+  if (d.ed) {
+    const side = d.ed[0], s = +d.ed[1], o = side === 'f' ? foeO[s] : meO[s];
+    if (o) {
+      const man = side === 'f' ? (bat(fs[s].tt).foe[fs[s].j] || {}) : (bat(F.home).me[ms[s].k] || {}), mb = man.b || {};
+      edH = `<div class="dxedp"><b>${esc(side === 'f' ? fs[s].m.s : myName(s))}</b>
+        <div class="dxbs">${['atk', 'def', 'spa', 'spd', 'spe'].map(k => `<span>${STATN[STATK.indexOf(k)]}</span><div class="stp"><button data-dbst="${d.ed}:${k}:-1">−</button><b>${mb[k] ? (mb[k] > 0 ? '+' : '') + mb[k] : 0}</b><button data-dbst="${d.ed}:${k}:1">+</button></div>`).join('')}</div>
+        <div class="seg">${['', 'par', 'brn', 'psn', 'tox', 'slp'].map(v => `<button class="${(man.st != null ? man.st : (o.status || '')) === v ? 'on' : ''}" data-dsts="${d.ed}:${v}">${v ? v.toUpperCase() : 'OK'}</button>`).join('')}</div>
+        ${o.src && o.src.atk ? '<p class="mut sm2">Intimidate is counted on top of these (turn it off under Field).</p>' : ''}</div>`;
+    }
+  }
+  const info = d.info ? (() => { const v = infoFor(d.info.k, d.info.n); return `<div class="infob"><div class="ih"><span class="mut">${v.kind}</span><b>${esc(v.title)}</b><button class="pdx" data-dia="x" aria-label="Close">×</button></div><p>${esc(v.d)}</p>${(v.ek || []).map(t => `<p class="mut">${esc(t)}</p>`).join('')}</div>`; })() : '';
+  // their whole team (both trainers in a tag battle), so nothing is hidden
+  const roster = F.foes.map(tt => { const dd = dxDead(tt); return `<div class="dxros">${F.sides ? `<span class="mut">${esc(tt.n.replace(/ \[Tag\]$/, '').replace(/ @ .*$/, ''))}${F.sides.indexOf(tt) === 0 ? ' · left' : ' · right'}</span>` : ''}${tt.m.map((m, j) => {
+    const on = fs.some(q => q && q.tt === tt && q.j === j && !q.dead);
+    return `<button class="dxrm${on ? ' on' : ''}${dd.has(j) ? ' dead' : ''}" data-dput="${dxRef(tt, j)}" aria-label="${esc(m.s)}">${spr(m.s, 30)}<span>${esc(m.s)}</span></button>`; }).join('')}</div>`; }).join('');
+  const f0 = run.f0, wNow = f0.weather || '';
+  $('#db').innerHTML = `<div class="dxtop">
+    <div class="dxroster">${roster}</div>
+    <div class="dxlab"><span>Them</span>${F.sides ? '<button class="lnk" data-dswap>Swap sides</button>' : ''}</div>
+    <div class="dxf">${card('f', 0)}${card('f', 1)}</div>
+    <div class="dxlab"><span>You</span></div>
+    <div class="dxf">${card('m', 0)}${card('m', 1)}</div>${edH}${info}</div>
+    <div id="dxres">${res}</div>
+    <details class="mods"><summary>Field <span class="mut">▾</span></summary>
+      <label class="f">Weather</label><div class="seg">${['', 'Sun', 'Rain', 'Sand', 'Hail'].map(w => `<button class="${w === wNow ? 'on' : ''}" data-dw="${w}">${w || 'Clear'}</button>`).join('')}</div>
+      <label class="f">Screens</label><div class="seg">${[['myRef', 'myReflect', 'Your Reflect'], ['myLS', 'myLightScreen', 'Your Light Screen'], ['foeRef', 'foeReflect', 'Their Reflect'], ['foeLS', 'foeLightScreen', 'Their Light Screen']].map(([k, fk, n]) => `<button class="${f0[fk] ? 'on' : ''}" data-dscr="${k}">${n}</button>`).join('')}</div>
+      <label class="f">Their mons this turn</label><div class="seg"><button class="${cfg.first !== false ? 'on' : ''}" data-dfirst="1">First turn out</button><button class="${cfg.first === false ? 'on' : ''}" data-dfirst="0">Been out a turn</button></div>
+      <label class="f">Intimidate on entry</label><div class="seg"><button class="${cfg.intim !== false ? 'on' : ''}" data-dint="1">Count it</button><button class="${cfg.intim === false ? 'on' : ''}" data-dint="0">Ignore</button></div>
+      <p class="mut" style="font-size:12.5px">First turn out matters for Fake Out and set-up-first-turn AI. Badge boosts for this point in the game are applied automatically.</p></details>`;
+}
+function dblEvents(e) {
+  const d = mem.dbl; if (!d) return false;
+  const tg = e.target, F = dblFight(d.t), cfg = dxCfg(F), redraw = () => { touchState(); drawDoubles(); };
+  const fs = () => dxFoeSlots(F), ms = () => dxMySlots(F);
+  const q = s => tg.closest(s);
+  let el;
+  if ((el = q('[data-dko]'))) {
+    const s = +el.dataset.dko, cur = fs()[s]; if (!cur) return true;
+    const arr = (st.fainted[cur.tt.n] || []).filter(x => x !== cur.j); arr.push(cur.j); st.fainted[cur.tt.n] = arr;
+    redraw(); return true;
+  }
+  if ((el = q('[data-dfill]'))) { const [s, ref] = el.dataset.dfill.split('|'); cfg.foe[+s] = ref; redraw(); return true; }
+  if ((el = q('[data-dput]'))) {
+    const ref = el.dataset.dput, [ti, j] = ref.split(':').map(Number), tt = D.trainers[ti], cur = fs();
+    if (cur.some(x => x && !x.dead && x.ti === ti && x.j === j)) return true;
+    if (dxDead(tt).has(j)) { st.fainted[tt.n] = (st.fainted[tt.n] || []).filter(x => x !== j); }
+    const s = F.sides ? F.sides.indexOf(tt) : (cur.findIndex(x => !x || x.dead) >= 0 ? cur.findIndex(x => !x || x.dead) : 1);
+    cfg.foe[s] = ref; redraw(); return true;
+  }
+  if ((el = q('[data-dpick]'))) {
+    const v = el.dataset.dpick, s = +v[1];
+    if (v[0] === 'f') {
+      const own = F.sides ? [F.sides[s]] : F.foes, other = fs()[1 - s], items = [];
+      for (const tt of own) { const dd = dxDead(tt); tt.m.forEach((m, j) => items.push({id: dxRef(tt, j), sp: m.s, name: m.s, sub: `Lv${m.l}`, dim: dd.has(j) || !!(other && !other.dead && other.tt === tt && other.j === j), on: cfg.foe[s] === dxRef(tt, j)})); }
+      openMonPick(F.sides ? `${F.sides[s].n.replace(/ \[Tag\]$/, '')}'s team` : 'Their mon', items, ref => { const [ti, j] = ref.split(':').map(Number); const tt = D.trainers[ti]; if (dxDead(tt).has(j)) st.fainted[tt.n] = (st.fainted[tt.n] || []).filter(x => x !== j); cfg.foe[s] = ref; redraw(); });
+    } else {
+      const other = cfg.me[1 - s], t0 = F.home;
+      let items = alive().map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${fightLv(y, t0)}`, on: y.k === cfg.me[s], pty: y.party, dim: y.k === other}));
+      if (F.ally) { const al = F.ally.map((m, i) => ({id: 'ally:' + i, sp: m.s, name: m.s, sub: `Steven's · Lv${m.l}`, on: cfg.me[s] === 'ally:' + i, dim: other === 'ally:' + i})); items = s === 1 ? al : items; }
+      openMonPick(s === 1 && F.ally ? "Steven's mon" : 'Your mon', items, k => { if (k === cfg.me[1 - s]) cfg.me[1 - s] = cfg.me[s]; cfg.me[s] = k; if (!k.startsWith('ally:')) st.active = k; redraw(); });
+    }
+    return true;
+  }
+  if ((el = q('[data-dlv]'))) { const [s, dv] = el.dataset.dlv.split(':').map(Number), x = ms()[s]; if (x && !x.ally) setLevel(x, lvOf(x) + dv, () => drawDoubles()); return true; }
+  if ((el = q('[data-ded]'))) { d.ed = d.ed === el.dataset.ded ? null : el.dataset.ded; drawDoubles(); return true; }
+  if ((el = q('[data-dbst]'))) {
+    const [who, k, dv] = el.dataset.dbst.split(':'), s = +who[1];
+    const ss = who[0] === 'f' ? (fs()[s] && sideState(fs()[s].tt, 'foe', fs()[s].j)) : (ms()[s] && sideState(F.home, 'me', ms()[s].k)); if (!ss) return true;
+    const b = Object.assign({}, ss.b || {}); b[k] = Math.max(-6, Math.min(6, (b[k] || 0) + +dv)); if (!b[k]) delete b[k]; ss.b = b; redraw(); return true;
+  }
+  if ((el = q('[data-dsts]'))) {
+    const [who, v] = el.dataset.dsts.split(':'), s = +who[1];
+    const ss = who[0] === 'f' ? (fs()[s] && sideState(fs()[s].tt, 'foe', fs()[s].j)) : (ms()[s] && sideState(F.home, 'me', ms()[s].k)); if (!ss) return true;
+    ss.st = v; redraw(); return true;
+  }
+  if ((el = q('[data-dia]'))) { const v = el.dataset.dia; if (v === 'x') d.info = null; else { const [k, n] = v.split('|'); d.info = n && !(d.info && d.info.n === n && d.info.k === k) ? {k, n} : null; } drawDoubles(); return true; }
+  if ((el = q('[data-dswap]'))) { cfg.sw = !cfg.sw; if (cfg.foe) cfg.foe = [cfg.foe[1], cfg.foe[0]]; redraw(); return true; }
+  if ((el = q('[data-dw]'))) { bat(F.home, true).f.weather = el.dataset.dw; redraw(); return true; }
+  if ((el = q('[data-dscr]'))) { const ff = bat(F.home, true).f, k = el.dataset.dscr; ff[k] = !fieldOf(F.home)[{myRef: 'myReflect', myLS: 'myLightScreen', foeRef: 'foeReflect', foeLS: 'foeLightScreen'}[k]]; redraw(); return true; }
+  if ((el = q('[data-dfirst]'))) { cfg.first = el.dataset.dfirst === '1'; redraw(); return true; }
+  if ((el = q('[data-dint]'))) { cfg.intim = el.dataset.dint === '1'; redraw(); return true; }
+  if ((el = q('[data-dsingle]'))) {
+    const [a, b] = el.dataset.dsingle.split(':').map(Number), x = ms()[a], s = fs()[b];
+    if (x && s && !x.ally) { st.active = x.k; touchState(); const home = d.t; mem.dbl = null; openCalc(s.j, x.k, s.tt); if (mem.calc) mem.calc.dblHome = home; }
+    return true;
+  }
+  return false;
+}
+function dblHP(tg) {
+  const d = mem.dbl; if (!d || !tg.dataset.dhp) return false;
+  const F = dblFight(d.t), v = parseInt(tg.value, 10); if (isNaN(v)) return true;
+  const hp = Math.max(1, Math.min(+tg.max, v)), s = +tg.dataset.dhp[1];
+  if (tg.dataset.dhp[0] === 'f') { const q = dxFoeSlots(F)[s]; if (q) sideState(q.tt, 'foe', q.j).hp = hp; }
+  else { const x = dxMySlots(F)[s]; if (x) sideState(F.home, 'me', x.k).hp = hp; }
+  touchState(); drawDoubles(true); return true;
+}
 // ================= team tab
 function renderTeam() {
   const s = curSave(); const nb = badgesOf(s);
@@ -4536,6 +5010,7 @@ function bind() {
     const itb = tg.closest('[data-myitem]'); if (itb) { openItemPick(itb.dataset.myitem); return; }
 
     if (mem.calc && tg.closest('#cb') && calcEvents(e)) return;
+    if (mem.dbl && tg.closest('#db') && dblEvents(e)) return;
     const lq = tg.closest('[data-lvq] button');
     if (lq) {
       const k = lq.parentElement.dataset.lvq, x = myMons().find(y => y.k === k); if (!x) return;
@@ -4572,7 +5047,12 @@ function bind() {
     if (sg && sg.parentElement.hasAttribute('data-dead')) { st.deadBox = +sg.dataset.v; touchState(); renderTeam(); return; }
     if (sg && sg.parentElement.id === 'df') { st.dexF = sg.dataset.v; saveLocal(); renderDex(); return; }
     if (sg && sg.parentElement.id === 'endRes') { $$('button', sg.parentElement).forEach(x => x.classList.toggle('on', x === sg)); return; }
-    const foe = tg.closest('.foe'); if (foe && !tg.closest('button')) { openCalc(+foe.dataset.j); return; }
+    const foe = tg.closest('.foe');
+    if (foe && !tg.closest('button')) {
+      const tt = foe.dataset.kot != null ? D.trainers[+foe.dataset.kot] : D.trainers[st.ti];
+      if (tt.d && st.tab === 'battle') openDoubles(tt, {tt, j: +foe.dataset.j}); else openCalc(+foe.dataset.j);
+      return;
+    }
   });
   // hold a mon: Party view swaps it; anywhere else (Box view strip, calc picker, calc switch chips) shows its profile on top
   let lpT = null;
@@ -4666,6 +5146,7 @@ function bind() {
     if (tg.id === 'dq') { st.dexQ = tg.value; saveLocal(); drawDex(); return; }
     if (tg.id === 'gq') { mem.guideQ = tg.value; drawLibrary(); return; }
     if (tg.id === 'encIn') { mem.encVal = tg.value; return; }
+    if (mem.dbl && tg.dataset && tg.dataset.dhp) { dblHP(tg); return; }
     const c = mem.calc; if (!c) return;
     if (tg.id === 'cMeHP' || tg.id === 'cFoeHP') {
       const v = parseInt(tg.value, 10); if (isNaN(v)) return;
@@ -4677,7 +5158,9 @@ function bind() {
     }
   });
   document.addEventListener('change', e => {
-    const tg = e.target, c = mem.calc; if (!c) return;
+    const tg = e.target, c = mem.calc;
+    if (tg.dataset && tg.dataset.dhp) { const v = parseInt(tg.value, 10); tg.value = isNaN(v) ? tg.max : Math.max(1, Math.min(+tg.max, v)); return; }
+    if (!c) return;
     if (tg.id === 'cMe') { c.k = tg.value; st.active = tg.value; touchState(); drawCalc(); }
     else if (tg.id === 'cFoe') { c.j = +tg.value; st.calcOpen = {n: c.t.n, j: c.j}; touchState(); drawCalc(); }
     else if (tg.id === 'cMeHP' || tg.id === 'cFoeHP') { const v = parseInt(tg.value, 10); tg.value = isNaN(v) ? tg.max : Math.max(1, Math.min(+tg.max, v)); }
@@ -4716,11 +5199,13 @@ function onAct(act, a) {
   else if (act.startsWith('enc-')) encAction(act, a.dataset.m);
   else if (act === 'encclear') { delete st.run.enc[a.dataset.m]; touchRun(); closeSheet(); rerender(); }
   else if (act === 'jump') { placeAtProgress(); touchState(); setTab('battle', true); toast('Jumped to your next fight'); }
-  else if (act === 'resetko') { delete st.fainted[t.n]; delete st.battle[t.n]; touchState(); renderBattle(); toast('Fight reset'); }
+  else if (act === 'resetko') { delete st.fainted[t.n]; delete st.battle[t.n]; if (t.tp != null) { const p = D.trainers[t.tp]; delete st.fainted[p.n]; delete st.battle[p.n]; } touchState(); renderBattle(); toast('Fight reset'); }
+  else if (act === 'dbl') openDoubles(t);
   else if (act === 'ko') {
-    const j = +a.closest('[data-j]').dataset.j; const arr = (st.fainted[t.n] || []).filter(x => x !== j);
-    if (arr.length === (st.fainted[t.n] || []).length) arr.push(j);
-    if (arr.length) st.fainted[t.n] = arr; else delete st.fainted[t.n];
+    const kt = a.closest('[data-kot]'), tk = kt ? D.trainers[+kt.dataset.kot] : t;
+    const j = +a.closest('[data-j]').dataset.j; const arr = (st.fainted[tk.n] || []).filter(x => x !== j);
+    if (arr.length === (st.fainted[tk.n] || []).length) arr.push(j);
+    if (arr.length) st.fainted[tk.n] = arr; else delete st.fainted[tk.n];
     touchState(); renderBattle();
     if (arr.includes(j) && !t.d) { const nx = $(`#v-${st.tab} .foe.upnext`); if (nx) nx.scrollIntoView({behavior: 'smooth', block: 'center'}); }
   }
@@ -4821,4 +5306,7 @@ function swSetup() {
     });
   }).catch(() => {});
 }
+
+// Test hook, local test servers only: __ek.st, __ek.D, __ek.idx('Leader Brawly'), __ek.rerender()
+if (location.hostname === 'localhost') window.__ek = {get st() { return st; }, get D() { return D; }, idx: n => TIDX[n], rerender, setTab};
 }
