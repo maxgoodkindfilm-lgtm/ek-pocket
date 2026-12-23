@@ -3,9 +3,19 @@
   const C = root.calc;
   const gen = C.Generations.get(3);
   const toID = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  // EK base stats. The engine swaps in EK's MOVES by itself but builds every Pokemon on original Emerald base stats (its own web page
+  // passes EK's in by hand), so 78 species were wrong. Write EK's table into the species data once, before any mon is made.
+  // build/t_stats.js checks all 386 against EK's Pokemon doc on every ship.
+  for (const [n, e] of Object.entries((C.HACK_SPECIES || [])[1] || {})) {
+    const s = gen.species.get(toID(n)); if (!s || !e.bs) continue;
+    s.baseStats = {hp: e.bs.hp, atk: e.bs.at, def: e.bs.df, spa: e.bs.sa, spd: e.bs.sd, spe: e.bs.sp};
+    if (e.weightkg != null) s.weightkg = e.weightkg;
+  }
   const ALIAS = {faintattack: 'Feint Attack', hijumpkick: 'High Jump Kick', smellingsalt: 'Smelling Salts', xscissors: 'X-Scissor',
     xscissor: 'X-Scissor', sandattack: 'Sand Attack', vicegrip: 'Vise Grip'};
   function fixMove(n) { n = String(n).replace(/[*?]$/, ''); return ALIAS[toID(n)] || n; }
+  // same move whatever the spelling (save names like Ancientpower vs the calc's Ancient Power)
+  function sameMove(a, b) { return a != null && b != null && toID(fixMove(a)) === toID(fixMove(b)); }
   const FIXED = ['Seismic Toss', 'Night Shade', 'Super Fang', 'Psywave', 'Sonic Boom', 'Dragon Rage', 'Endeavor', 'Flail', 'Reversal', 'Low Kick'];
   const BADGE_KEYS = ['isStoneBadge', 'isDynamoBadge', 'isBalanceBadge', 'isMindBadge'];
   const ZERO_EV = {hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0};
@@ -23,13 +33,12 @@
   }
   function speedOf(mon, badgeSpeed, weather) {
     let sp = mon.stats.spe;
+    if ((mon.hasAbility('Swift Swim') && weather === 'Rain') || (mon.hasAbility('Chlorophyll') && weather === 'Sun')) sp *= 2;   // first, as in the game: the order changes the rounding
     const b = (mon.boosts && mon.boosts.spe) || 0;
     sp = Math.floor(sp * (b >= 0 ? (2 + b) / 2 : 2 / (2 - b)));
-    if (badgeSpeed) sp = Math.floor(sp * 1.1);
-    if (mon.status === 'par') sp = Math.floor(sp / 4);
-    if (mon.hasAbility('Swift Swim') && weather === 'Rain') sp *= 2;
-    if (mon.hasAbility('Chlorophyll') && weather === 'Sun') sp *= 2;
+    if (badgeSpeed) sp = Math.floor(sp * 110 / 100);
     if (mon.hasItem('Macho Brace')) sp = Math.floor(sp / 2);
+    if (mon.status === 'par') sp = Math.floor(sp / 4);
     return sp;
   }
   function fields(f) {
@@ -43,10 +52,13 @@
       foe: new C.Field(Object.assign({}, base, {attackerSide: foeSide, defenderSide: mySide})),
     };
   }
+  // moves that double the finished damage (Facade with a status, Revenge after a hit, Pursuit on a switch, Smelling Salts on paralysis)
+  function calcX(x2, att, def, mv, field) { root.__EKX2 = !!x2; try { return C.calculate(gen, att, def, mv, field); } finally { root.__EKX2 = false; } }
   function flat(d) { return Array.isArray(d) ? d.flat() : [d]; }
   // EK move data the calc bundle is missing or has wrong (checked against EK's moves.txt)
   const EKFIX = {'X-Scissor': {basePower: 80, type: 'Bug', category: 'Physical'}, 'Pursuit': {basePower: 50}, 'Pin Missile': {basePower: 15},
     'Future Sight': {basePower: 120, priority: 4}, 'Shadow Sneak': {priority: 1}, 'Ice Shard': {priority: 1}, 'Block': {priority: 3},
+    'Vital Throw': {priority: -1}, 'Revenge': {priority: -4}, 'Focus Punch': {priority: -3}, 'Roar': {priority: -6}, 'Whirlwind': {priority: -6}, 'Endure': {priority: 3},
     'Fury Cutter': {basePower: 10, type: 'Bug', category: 'Physical'}};
   function mkMove(name, opts, ov) {
     const o = Object.assign({}, EKFIX[name] || {}, ov || {});
@@ -64,13 +76,17 @@
     Rollout: 'Power doubles every turn for 5 turns (x2 after Defense Curl).', 'Ice Ball': 'Power doubles every turn for 5 turns.',
     'Fury Cutter': 'Power doubles each hit in a row.', 'Future Sight': 'Hits 2 turns later.', 'Solar Beam': 'Charges a turn first unless it is sunny.',
     'Focus Punch': 'Fails if the user is hit first that turn.', Explosion: 'User faints.', 'Self-Destruct': 'User faints.', 'Dream Eater': 'Only works on a sleeping target.',
-    Snore: 'Only works while asleep.', 'Fake Out': 'Only works on its first turn out.', 'Hyper Beam': 'Must recharge next turn.', 'Sky Attack': 'Charges a turn first.',
+    Snore: 'Only works while asleep.', 'Fake Out': 'Only works on its first turn out.', 'Hyper Beam': 'Must recharge next turn.',
     Psywave: 'EK: always does damage equal to its level.', 'Super Fang': 'EK: Dark type. Halves current HP.', 'Bullet Seed': 'EK: always hits twice.'};
-  function distLine(base, att, def, nm, dist, field) {
+  // Gen 3 2-5 hit moves: 2 or 3 hits 3/8 each, 4 or 5 hits 1/8 each (EK made Bullet Seed always 2 and Bone Rush 1 hit)
+  const HITS25 = [[2, .375], [3, .375], [4, .125], [5, .125]], MH = {};
+  for (const m of gen.moves) { if (Array.isArray(m.multihit) && m.multihit[0] === 2 && m.multihit[1] === 5) { try { if (mkMove(m.name).hits === 3) MH[m.name] = HITS25; } catch (e) {} } }
+  function distLine(base, att, def, nm, dist, field, hits) {
     const hp = def.curHP(), mx = def.maxHP(); let lo = 1e9, hi = 0, clo = 1e9, chi = 0, kp = 0, ckp = 0; const rolls = [], crolls = [];
     for (const [bp, w] of dist) {
-      const r = flat(C.calculate(gen, att, def, mkMove(nm, {}, {basePower: bp}), field).damage);
-      const rc = flat(C.calculate(gen, att, def, mkMove(nm, {isCrit: true}, {basePower: bp}), field).damage);
+      const mk = crit => hits ? mkMove(nm, Object.assign({hits: bp}, crit ? {isCrit: true} : {})) : mkMove(nm, crit ? {isCrit: true} : {}, {basePower: bp});
+      const r = flat(C.calculate(gen, att, def, mk(false), field).damage);
+      const rc = flat(C.calculate(gen, att, def, mk(true), field).damage);
       lo = Math.min(lo, ...r); hi = Math.max(hi, ...r); clo = Math.min(clo, ...rc); chi = Math.max(chi, ...rc);
       kp += w * r.filter(x => x >= hp).length / r.length; ckp += w * rc.filter(x => x >= hp).length / rc.length;
       rolls.push(...r); crolls.push(...rc);
@@ -86,7 +102,7 @@
   }
   function moveLine(att, def, moveName, field, opt) {
     opt = opt || {};
-    const nm = fixMove(moveName); let mv;
+    const nm = fixMove(moveName); let mv, x2 = (nm === 'Facade' && ['par', 'psn', 'tox', 'brn'].includes(att.status)) || (nm === 'Smelling Salts' && def.status === 'par');
     try { mv = mkMove(nm); } catch (e) { return {name: moveName, err: true}; }
     if (!mv || !mv.name || (mv.bp == null && !mv.type)) return {name: moveName, err: true};
     const base = {name: moveName, type: mv.type, bp: mv.bp, prio: mv.priority || 0, cat: mv.category, note: NOTE[nm] || ''};
@@ -94,6 +110,7 @@
       note: `Hits back for double the ${nm === 'Counter' ? 'physical' : 'special'} damage it just took.`});
     try {
       if (DIST[nm]) return distLine(base, att, def, nm, DIST[nm], field);
+      if (MH[mv.name]) return distLine(Object.assign(base, {note: `Hits 2–5 times: 2 or 3 hits 3/8 each, 4 or 5 hits 1/8 each. Range covers 2 to 5 hits.`}), att, def, mv.name, MH[mv.name], field, true);
       const dt = def.types || typesOf(def.name);
       if (nm === 'Psywave') return fixedLine(base, def, eff('Psychic', dt) === 0 ? 0 : att.level);
       if (nm === 'Super Fang') return fixedLine(base, def, Math.max(1, Math.floor(def.curHP() / 2)));
@@ -104,27 +121,27 @@
         // EK gives trainers typed Hidden Powers (HP Grass, HP Ice...) as their own moves: that type, power 70
         Object.assign(base, {note: `${nm}: its own move in EK, ${mv.type} type, power ${mv.bp}.`, hpType: mv.type});
       } else if (nm === 'Revenge' && opt.theirs) {
-        mv = mkMove(nm, {}, {basePower: mv.bp * 2}); base.note = 'Shown at double power: it moves last, after you hit it.';
+        x2 = true; base.note = 'Shown at double power: it moves last, after you hit it.';
       }
     } catch (e) { return Object.assign(base, {err: true}); }
     if (mv.category === 'Status' || (!mv.bp && !FIXED.includes(mv.name))) return Object.assign(base, {status: true});
     let r, rc;
     try {
-      r = C.calculate(gen, att, def, mv, field);
-      rc = opt.noCrit ? r : C.calculate(gen, att, def, /^Hidden Power/.test(nm) || (nm === 'Revenge' && opt.theirs) ? new C.Move(gen, mv.name, {isCrit: true, overrides: {type: mv.type, basePower: mv.bp}}) : mkMove(nm, {isCrit: true}), field);
+      r = calcX(x2, att, def, mv, field);
+      rc = opt.noCrit ? r : calcX(x2, att, def, /^Hidden Power/.test(nm) ? new C.Move(gen, mv.name, {isCrit: true, overrides: {type: mv.type, basePower: mv.bp}}) : mkMove(nm, {isCrit: true}), field);
     } catch (e) { return Object.assign(base, {err: true}); }
     const rolls = flat(r.damage), crolls = flat(rc.damage);
     const hp = def.curHP(), mx = def.maxHP();
     let ko = '';
     try { ko = r.kochance().text || ''; } catch (e) { ko = ''; }
-    const bp = (r.rawDesc && r.rawDesc.moveBP) || mv.bp;
+    const bp = ((r.rawDesc && r.rawDesc.moveBP) || mv.bp) * (x2 ? 2 : 1);
     const z = Object.assign(base, {
       bp, lo: Math.min(...rolls), hi: Math.max(...rolls), clo: Math.min(...crolls), chi: Math.max(...crolls),
       mx, hp, kills: rolls.filter(x => x >= hp).length, critKills: crolls.filter(x => x >= hp).length, n: rolls.length, ko,
       immune: Math.max(...rolls) === 0, rolls, crolls,
     });
     if (nm === 'Pursuit' && opt.theirs) {
-      try { const rs = flat(C.calculate(gen, att, def, mkMove(nm, {}, {basePower: mv.bp * 2}), field).damage); z.swLo = Math.min(...rs); z.swHi = Math.max(...rs); z.swKills = rs.filter(x => x >= hp).length;
+      try { const rs = flat(calcX(true, att, def, mv, field).damage); z.swLo = Math.min(...rs); z.swHi = Math.max(...rs); z.swKills = rs.filter(x => x >= hp).length;
         z.note = `Double power if you switch out: ${z.swLo}–${z.swHi} HP to the mon leaving.`; } catch (e) {}
     }
     return z;
@@ -138,6 +155,14 @@
       kills: Math.round(16 * rolls.filter(v => v >= hp).length / rolls.length), critKills: 0, n: 16, ko: '', rolls, crolls: rolls, immune: false,
       note: `${z.note} Shown for your ${y.name} when it survives.`});
   }
+  // Secret Power's 30% effect depends on the ground (game: BattleSetup_GetTerrainId). Sand (Route 113 ash, sandstorm) cuts accuracy; other tiles vary by where you stand.
+  function secretPower(f) {
+    const a = f.area || '';
+    if (f.weather === 'Sand' || /Route 113|Desert/i.test(a)) return {k: 'acc', txt: 'accuracy −1 (moves start to miss)'};
+    if (/Gym|Elite|Tower|Building|Hideout|Institute|Center|Ship|House|Museum/i.test(a)) return {k: 'par', txt: 'paralysis'};
+    if (/Cave|Tunnel|Path|Cavern|Mirage|Victory Road|Pyre|Mansion/i.test(a)) return {k: 'fl', txt: 'flinch'};
+    return {k: 'par', txt: 'paralysis (poison if you fight standing in tall grass, accuracy −1 on sand)'};
+  }
   // full calc both ways
   function run(meO, foeO, f) {
     const me = mkMon(meO), foe = mkMon(foeO);
@@ -148,6 +173,7 @@
       mine: me._moves.map(m => moveLine(me, foe, m, F.me)),
       theirs: foe._moves.map(m => moveLine(foe, me, m, F.foe, {theirs: true})),
     };
+    const sp = secretPower(f); for (const z of out.mine.concat(out.theirs)) if (fixMove(z.name) === 'Secret Power') { z.note = `30% extra effect here: ${sp.txt}.`; z.sp = sp; }
     out.theirs.forEach(z => { if (z.reactive) reactive(z, out.mine, foe, me); });
     return out;
   }
@@ -155,7 +181,8 @@
   // Kill seen (simulated roll, no crits) = +4. Damaging moves that aren't its strongest = -1.
   // Status moves, fixed/variable-power moves and 'discouraged' moves (Explosion, Hyper Beam...) aren't touched by that,
   // so they stay possible picks. Trainers without TryToFaint (AI flags without 2) pick randomly among moves that work.
-  const AI_DISC = ['Explosion', 'Self-Destruct', 'Dream Eater', 'Razor Wind', 'Sky Attack', 'Hyper Beam', 'Skull Bash', 'Solar Beam', 'Spit Up', 'Focus Punch', 'Superpower', 'Eruption', 'Water Spout', 'Overheat'];
+  // EK turned Superpower, Overheat, Sky Attack, Water Spout, Eruption and Spit Up into plain damage moves, so the AI rates them like any other
+  const AI_DISC = ['Explosion', 'Self-Destruct', 'Dream Eater', 'Razor Wind', 'Hyper Beam', 'Blast Burn', 'Hydro Cannon', 'Frenzy Plant', 'Skull Bash', 'Solar Beam', 'Focus Punch'];
   const AI_DYN = ['Magnitude', 'Present', 'Flail', 'Reversal', 'Low Kick', 'Seismic Toss', 'Night Shade', 'Sonic Boom', 'Dragon Rage', 'Super Fang', 'Psywave', 'Endeavor', 'Counter', 'Mirror Coat', 'Bide', 'Hidden Power'];
   const ST_SLP = ['Hypnosis', 'Sleep Powder', 'Spore', 'Sing', 'Lovely Kiss', 'Grass Whistle', 'Yawn'], ST_PAR = ['Thunder Wave', 'Stun Spore', 'Glare'],
     ST_PSN = ['Toxic', 'Poison Powder', 'Poison Gas'], WEATHER = {'Rain Dance': 'Rain', 'Sunny Day': 'Sun', Sandstorm: 'Sand', Hail: 'Hail'};
@@ -251,7 +278,7 @@
 
   // doubles: 'foes' = hits both foes (half damage while both are up, Gen 3 MOVE_TARGET_BOTH); 'all' = hits everyone else, partner too (full damage)
   function spreadOf(name) { let m; try { m = mkMove(fixMove(name)); } catch (e) { return null; } return m.target === 'allAdjacentFoes' ? 'foes' : m.target === 'allAdjacent' ? 'all' : null; }
-  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower, spreadOf};
+  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower, spreadOf, sameMove, MH};
   if (typeof module !== 'undefined') module.exports = root.EKLogic;
 })(typeof window !== 'undefined' ? window : globalThis);
 // EK battle solver. Plans a whole trainer fight turn by turn on the real EK damage calc and a model of the Gen 3 trainer AI.
@@ -301,7 +328,7 @@
   const FUZZY = 'Haze|Roar|Whirlwind|Encore|Disable|Torment|Spite|Mimic|Metronome|Mirror Move|Assist|Sleep Talk|Transform|Conversion|Conversion 2|Role Play|Skill Swap|Imprison|Grudge|Perish Song|Spikes|Safeguard|Mist|Substitute|Attract|Swagger|Flatter|Confuse Ray|Supersonic|Sweet Kiss|Teeter Dance|Leech Seed|Mean Look|Spider Web|Block|Lock-On|Mind Reader|Foresight|Odor Sleuth|Charge|Focus Energy|Helping Hand|Follow Me|Magic Coat|Snatch|Recycle|Refresh|Heal Bell|Aromatherapy|Wish|Ingrain|Nightmare|Pain Split|Psych Up|Camouflage|Mud Sport|Water Sport|Uproar|Sketch|Rain Dance|Sunny Day|Sandstorm|Hail|Protect|Detect|Endure|Rest|Baton Pass|Rapid Spin|Nature Power|Secret Power|Weather Ball';
   FUZZY.split('|').forEach(n => { if (!E[n]) E[n] = {fuzzy: 1}; });
   const HIGH_CRIT = new Set(['Slash', 'Razor Leaf', 'Crabhammer', 'Karate Chop', 'Cross Chop', 'Aeroblast', 'Air Cutter', 'Blaze Kick', 'Leaf Blade', 'Sky Attack', 'Razor Wind', 'X-Scissor', 'Dragon Claw', 'Drill Peck', 'Drill Run']);
-  const AI_DISC = new Set(['Explosion', 'Self-Destruct', 'Dream Eater', 'Razor Wind', 'Sky Attack', 'Hyper Beam', 'Skull Bash', 'Solar Beam', 'Spit Up', 'Focus Punch', 'Superpower', 'Eruption', 'Water Spout', 'Overheat']);
+  const AI_DISC = new Set(['Explosion', 'Self-Destruct', 'Dream Eater', 'Razor Wind', 'Hyper Beam', 'Blast Burn', 'Hydro Cannon', 'Frenzy Plant', 'Skull Bash', 'Solar Beam', 'Focus Punch']);
   const AI_DYN = new Set(['Magnitude', 'Present', 'Flail', 'Reversal', 'Low Kick', 'Seismic Toss', 'Night Shade', 'Sonic Boom', 'Dragon Rage', 'Super Fang', 'Psywave', 'Endeavor', 'Counter', 'Mirror Coat', 'Bide', 'Hidden Power']);
   const RISKY = new Set(['Explosion', 'Self-Destruct', 'Guillotine', 'Sheer Cold', 'Fissure', 'Horn Drill', 'Counter', 'Mirror Coat', 'Destiny Bond', 'Swagger', 'Present', 'Belly Drum', 'Focus Punch', 'Revenge', 'Teeter Dance', 'Hypnosis', 'Sleep Powder', 'Spore', 'Sing', 'Grass Whistle', 'Lovely Kiss', 'Psywave', 'Metronome', 'Confuse Ray', 'Supersonic']);
   const STATUS_IMM = {slp: ['Insomnia', 'Vital Spirit'], par: ['Limber'], brn: ['Water Veil'], psn: ['Immunity'], tox: ['Immunity']};
@@ -401,7 +428,8 @@
       if (z.reactive) { o.status = false; o.counter = e.counter; }
       if (!o.err && !o.status && z.rolls) {
         let w = null;
-        if (L.DIST && L.DIST[nm]) { const D = L.DIST[nm]; w = []; const per = z.rolls.length / D.length; D.forEach(([, p]) => { for (let q = 0; q < per; q++) w.push(p / per); }); }
+        const DW = (L.DIST && L.DIST[nm]) || (L.MH && L.MH[nm]);
+        if (DW) { const D = DW; w = []; const per = z.rolls.length / D.length; D.forEach(([, p]) => { for (let q = 0; q < per; q++) w.push(p / per); }); }
         o.nc = spreadOf(z.rolls, w); o.c = spreadOf(z.crolls || z.rolls, w); o.lo = z.lo; o.hi = z.hi; o.immune = !!z.immune;
         o.sim = z.rolls.length === 16 ? z.rolls.slice().sort((a, b) => a - b) : null; o.mean = mean(o.nc);
         if (nm === 'Super Fang') o.half = 1;
@@ -879,11 +907,13 @@
       if (dmgMove && (e.rc || e.dr) && dealt > 0) {
         const amt = Math.floor(dealt * (e.rc || e.dr));
         if (e.rc && M.team[i].ability !== 'Rock Head' && amt > 0) { const sd = splitDead(shiftDie(out, -amt)); out = sd.alive; dead = sd.dead; }
-        if (e.dr) out = shift(out, amt, mx);
+        if (e.dr && M.foes[j].a === 'Liquid Ooze') { const sd = splitDead(shiftDie(out, -amt)); out = sd.alive; dead += sd.dead; }
+        else if (e.dr) out = shift(out, amt, mx);
       }
       if (dmgMove && dealt > 0 && S.it[i] === 'Shell Bell') out = shift(out, Math.max(1, Math.floor(dealt / 8)), mx);
       return {out, dead};
     };
+    const drainOf = (z, before, after) => { if (!z || !z.e.dr || !z.nc || z.immune) return 0; const m0 = mass(before) || 1; let sA = 0; for (const [h, p] of after) sA += h * p; return Math.max(0, Math.floor((mean(before) - sA / m0) * z.e.dr)); };
     const accK = new Acc(), accS = new Acc(), foeS = new Acc();
     let pK = 0, pDie = 0, pDieC = 0, brkMove = 0;
     const why = [], stOnMe = {}, fStageHits = {}; let fHeal = 0;
@@ -945,7 +975,8 @@
             } else r = {alive: ss.out, dead: 0, deadCrit: 0};
           } else r = theyHit(z, ss.out, actP, ws, ` if it survives${tag}`);
           mergeInto(accS, r.alive, ws); pDie += ws * r.dead; pDieC += ws * r.deadCrit;
-          mergeInto(foeS, norm(myHit.alive), ws);
+          const fh2 = drainOf(z, ss.out, r.alive);
+          mergeInto(foeS, fh2 ? shift(norm(myHit.alive), fh2, M.fmx[j]) : norm(myHit.alive), ws);
         }
       }
       if (pMe < 1) {
@@ -957,7 +988,9 @@
         let fl = 0;
         if (z && z.e.fl && z.nc && !z.immune && M.team[i].ability !== 'Inner Focus') { fl = z.e.fl * z.acc * fAct; if (fl * w > 0.0005) { brkMove += w * fl; why.push({p: 0, brk: w * fl, txt: `${fn}'s ${z.name} can flinch ${nm}`}); } }
         const go = 1 - fl;
-        const kill = kd * go;
+        const fh1 = drainOf(z, myDist0, alive), fd1 = fh1 ? shift(fdist0, fh1, M.fmx[j]) : fdist0;
+        const mh1 = fh1 && dmgMove ? hitSpread(fd1, mv, pHitMe * myAct, crit, {band: /Focus Band/.test(M.foes[j].i || ''), noKill: e.noKill}) : myHit;
+        const kill = mh1.dead * go;
         if (am > 0) {
           const na = norm(alive);
           const sk = selfFx(na, mean(fdist0)), ss = selfFx(na, dealtSurv * pHitSurv);
@@ -965,11 +998,11 @@
           mergeInto(accS, go < 1 ? na : ss.out, w * am * (1 - kill));
           if (ss.dead && go > 0) pDie += w * am * (1 - kill) * ss.dead * go;
           // their spread in the world where they're still up
-          const mp = new Acc(); mergeInto(mp, fdist0, 1 - go); mergeInto(mp, norm(myHit.alive), go * (1 - kd));
+          const mp = new Acc(); mergeInto(mp, fd1, 1 - go); mergeInto(mp, norm(mh1.alive), go * (1 - mh1.dead));
           mergeInto(foeS, norm(mp.list()), w * am * (1 - kill));
           if (z && z.e.dbond && kill > 0) { pDie += w * am * kill; why.push({p: w * am * kill, c: 0, txt: `${fn}'s Destiny Bond (KO it and you go down too)`}); }
         }
-        if (r.dead > 0) mergeInto(foeS, fdist0, w * r.dead);
+        if (r.dead > 0) mergeInto(foeS, fd1, w * r.dead);
       }
     }
     // status / stat moves I used
@@ -1039,10 +1072,11 @@
     if (!M.req.cap) return;
     const ks = M.team.map((m, x) => x).filter(x => (S.part[j] >> x) & 1 && alive(S, x));
     if (!ks.length) return;
-    const each = Math.floor((M.foes[j].x || 0) / ks.length);
-    for (const x of ks) {
+    const hold = M.team.map((m, x) => x).filter(x => /Exp\.? ?Share/i.test(S.it[x] || '') && alive(S, x)), X = M.foes[j].x || 0;
+    const each = Math.max(1, Math.floor((hold.length ? X / 2 : X) / ks.length)), shr = hold.length ? Math.max(1, Math.floor(X / 2 / hold.length)) : 0;
+    for (const x of [...new Set(ks.concat(hold))]) {
       const m = M.team[x]; if (!m.expTab) continue;
-      const gain = Math.floor(each * (/Lucky Egg/.test(S.it[x] || '') ? 1.5 : 1));
+      const gain = Math.floor(((ks.includes(x) ? each : 0) + (hold.includes(x) ? shr : 0)) * (/Lucky Egg/.test(S.it[x] || '') ? 1.5 : 1));
       S.exp[x] += gain; const from = S.lv[x];
       while (S.lv[x] < 100 && m.expTab[S.lv[x] + 1] != null && S.exp[x] >= m.expTab[S.lv[x] + 1]) S.lv[x]++;
       if (S.lv[x] > from) {

@@ -3,9 +3,19 @@
   const C = root.calc;
   const gen = C.Generations.get(3);
   const toID = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  // EK base stats. The engine swaps in EK's MOVES by itself but builds every Pokemon on original Emerald base stats (its own web page
+  // passes EK's in by hand), so 78 species were wrong. Write EK's table into the species data once, before any mon is made.
+  // build/t_stats.js checks all 386 against EK's Pokemon doc on every ship.
+  for (const [n, e] of Object.entries((C.HACK_SPECIES || [])[1] || {})) {
+    const s = gen.species.get(toID(n)); if (!s || !e.bs) continue;
+    s.baseStats = {hp: e.bs.hp, atk: e.bs.at, def: e.bs.df, spa: e.bs.sa, spd: e.bs.sd, spe: e.bs.sp};
+    if (e.weightkg != null) s.weightkg = e.weightkg;
+  }
   const ALIAS = {faintattack: 'Feint Attack', hijumpkick: 'High Jump Kick', smellingsalt: 'Smelling Salts', xscissors: 'X-Scissor',
     xscissor: 'X-Scissor', sandattack: 'Sand Attack', vicegrip: 'Vise Grip'};
   function fixMove(n) { n = String(n).replace(/[*?]$/, ''); return ALIAS[toID(n)] || n; }
+  // same move whatever the spelling (save names like Ancientpower vs the calc's Ancient Power)
+  function sameMove(a, b) { return a != null && b != null && toID(fixMove(a)) === toID(fixMove(b)); }
   const FIXED = ['Seismic Toss', 'Night Shade', 'Super Fang', 'Psywave', 'Sonic Boom', 'Dragon Rage', 'Endeavor', 'Flail', 'Reversal', 'Low Kick'];
   const BADGE_KEYS = ['isStoneBadge', 'isDynamoBadge', 'isBalanceBadge', 'isMindBadge'];
   const ZERO_EV = {hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0};
@@ -23,13 +33,12 @@
   }
   function speedOf(mon, badgeSpeed, weather) {
     let sp = mon.stats.spe;
+    if ((mon.hasAbility('Swift Swim') && weather === 'Rain') || (mon.hasAbility('Chlorophyll') && weather === 'Sun')) sp *= 2;   // first, as in the game: the order changes the rounding
     const b = (mon.boosts && mon.boosts.spe) || 0;
     sp = Math.floor(sp * (b >= 0 ? (2 + b) / 2 : 2 / (2 - b)));
-    if (badgeSpeed) sp = Math.floor(sp * 1.1);
-    if (mon.status === 'par') sp = Math.floor(sp / 4);
-    if (mon.hasAbility('Swift Swim') && weather === 'Rain') sp *= 2;
-    if (mon.hasAbility('Chlorophyll') && weather === 'Sun') sp *= 2;
+    if (badgeSpeed) sp = Math.floor(sp * 110 / 100);
     if (mon.hasItem('Macho Brace')) sp = Math.floor(sp / 2);
+    if (mon.status === 'par') sp = Math.floor(sp / 4);
     return sp;
   }
   function fields(f) {
@@ -43,10 +52,13 @@
       foe: new C.Field(Object.assign({}, base, {attackerSide: foeSide, defenderSide: mySide})),
     };
   }
+  // moves that double the finished damage (Facade with a status, Revenge after a hit, Pursuit on a switch, Smelling Salts on paralysis)
+  function calcX(x2, att, def, mv, field) { root.__EKX2 = !!x2; try { return C.calculate(gen, att, def, mv, field); } finally { root.__EKX2 = false; } }
   function flat(d) { return Array.isArray(d) ? d.flat() : [d]; }
   // EK move data the calc bundle is missing or has wrong (checked against EK's moves.txt)
   const EKFIX = {'X-Scissor': {basePower: 80, type: 'Bug', category: 'Physical'}, 'Pursuit': {basePower: 50}, 'Pin Missile': {basePower: 15},
     'Future Sight': {basePower: 120, priority: 4}, 'Shadow Sneak': {priority: 1}, 'Ice Shard': {priority: 1}, 'Block': {priority: 3},
+    'Vital Throw': {priority: -1}, 'Revenge': {priority: -4}, 'Focus Punch': {priority: -3}, 'Roar': {priority: -6}, 'Whirlwind': {priority: -6}, 'Endure': {priority: 3},
     'Fury Cutter': {basePower: 10, type: 'Bug', category: 'Physical'}};
   function mkMove(name, opts, ov) {
     const o = Object.assign({}, EKFIX[name] || {}, ov || {});
@@ -64,13 +76,17 @@
     Rollout: 'Power doubles every turn for 5 turns (x2 after Defense Curl).', 'Ice Ball': 'Power doubles every turn for 5 turns.',
     'Fury Cutter': 'Power doubles each hit in a row.', 'Future Sight': 'Hits 2 turns later.', 'Solar Beam': 'Charges a turn first unless it is sunny.',
     'Focus Punch': 'Fails if the user is hit first that turn.', Explosion: 'User faints.', 'Self-Destruct': 'User faints.', 'Dream Eater': 'Only works on a sleeping target.',
-    Snore: 'Only works while asleep.', 'Fake Out': 'Only works on its first turn out.', 'Hyper Beam': 'Must recharge next turn.', 'Sky Attack': 'Charges a turn first.',
+    Snore: 'Only works while asleep.', 'Fake Out': 'Only works on its first turn out.', 'Hyper Beam': 'Must recharge next turn.',
     Psywave: 'EK: always does damage equal to its level.', 'Super Fang': 'EK: Dark type. Halves current HP.', 'Bullet Seed': 'EK: always hits twice.'};
-  function distLine(base, att, def, nm, dist, field) {
+  // Gen 3 2-5 hit moves: 2 or 3 hits 3/8 each, 4 or 5 hits 1/8 each (EK made Bullet Seed always 2 and Bone Rush 1 hit)
+  const HITS25 = [[2, .375], [3, .375], [4, .125], [5, .125]], MH = {};
+  for (const m of gen.moves) { if (Array.isArray(m.multihit) && m.multihit[0] === 2 && m.multihit[1] === 5) { try { if (mkMove(m.name).hits === 3) MH[m.name] = HITS25; } catch (e) {} } }
+  function distLine(base, att, def, nm, dist, field, hits) {
     const hp = def.curHP(), mx = def.maxHP(); let lo = 1e9, hi = 0, clo = 1e9, chi = 0, kp = 0, ckp = 0; const rolls = [], crolls = [];
     for (const [bp, w] of dist) {
-      const r = flat(C.calculate(gen, att, def, mkMove(nm, {}, {basePower: bp}), field).damage);
-      const rc = flat(C.calculate(gen, att, def, mkMove(nm, {isCrit: true}, {basePower: bp}), field).damage);
+      const mk = crit => hits ? mkMove(nm, Object.assign({hits: bp}, crit ? {isCrit: true} : {})) : mkMove(nm, crit ? {isCrit: true} : {}, {basePower: bp});
+      const r = flat(C.calculate(gen, att, def, mk(false), field).damage);
+      const rc = flat(C.calculate(gen, att, def, mk(true), field).damage);
       lo = Math.min(lo, ...r); hi = Math.max(hi, ...r); clo = Math.min(clo, ...rc); chi = Math.max(chi, ...rc);
       kp += w * r.filter(x => x >= hp).length / r.length; ckp += w * rc.filter(x => x >= hp).length / rc.length;
       rolls.push(...r); crolls.push(...rc);
@@ -86,7 +102,7 @@
   }
   function moveLine(att, def, moveName, field, opt) {
     opt = opt || {};
-    const nm = fixMove(moveName); let mv;
+    const nm = fixMove(moveName); let mv, x2 = (nm === 'Facade' && ['par', 'psn', 'tox', 'brn'].includes(att.status)) || (nm === 'Smelling Salts' && def.status === 'par');
     try { mv = mkMove(nm); } catch (e) { return {name: moveName, err: true}; }
     if (!mv || !mv.name || (mv.bp == null && !mv.type)) return {name: moveName, err: true};
     const base = {name: moveName, type: mv.type, bp: mv.bp, prio: mv.priority || 0, cat: mv.category, note: NOTE[nm] || ''};
@@ -94,6 +110,7 @@
       note: `Hits back for double the ${nm === 'Counter' ? 'physical' : 'special'} damage it just took.`});
     try {
       if (DIST[nm]) return distLine(base, att, def, nm, DIST[nm], field);
+      if (MH[mv.name]) return distLine(Object.assign(base, {note: `Hits 2–5 times: 2 or 3 hits 3/8 each, 4 or 5 hits 1/8 each. Range covers 2 to 5 hits.`}), att, def, mv.name, MH[mv.name], field, true);
       const dt = def.types || typesOf(def.name);
       if (nm === 'Psywave') return fixedLine(base, def, eff('Psychic', dt) === 0 ? 0 : att.level);
       if (nm === 'Super Fang') return fixedLine(base, def, Math.max(1, Math.floor(def.curHP() / 2)));
@@ -104,27 +121,27 @@
         // EK gives trainers typed Hidden Powers (HP Grass, HP Ice...) as their own moves: that type, power 70
         Object.assign(base, {note: `${nm}: its own move in EK, ${mv.type} type, power ${mv.bp}.`, hpType: mv.type});
       } else if (nm === 'Revenge' && opt.theirs) {
-        mv = mkMove(nm, {}, {basePower: mv.bp * 2}); base.note = 'Shown at double power: it moves last, after you hit it.';
+        x2 = true; base.note = 'Shown at double power: it moves last, after you hit it.';
       }
     } catch (e) { return Object.assign(base, {err: true}); }
     if (mv.category === 'Status' || (!mv.bp && !FIXED.includes(mv.name))) return Object.assign(base, {status: true});
     let r, rc;
     try {
-      r = C.calculate(gen, att, def, mv, field);
-      rc = opt.noCrit ? r : C.calculate(gen, att, def, /^Hidden Power/.test(nm) || (nm === 'Revenge' && opt.theirs) ? new C.Move(gen, mv.name, {isCrit: true, overrides: {type: mv.type, basePower: mv.bp}}) : mkMove(nm, {isCrit: true}), field);
+      r = calcX(x2, att, def, mv, field);
+      rc = opt.noCrit ? r : calcX(x2, att, def, /^Hidden Power/.test(nm) ? new C.Move(gen, mv.name, {isCrit: true, overrides: {type: mv.type, basePower: mv.bp}}) : mkMove(nm, {isCrit: true}), field);
     } catch (e) { return Object.assign(base, {err: true}); }
     const rolls = flat(r.damage), crolls = flat(rc.damage);
     const hp = def.curHP(), mx = def.maxHP();
     let ko = '';
     try { ko = r.kochance().text || ''; } catch (e) { ko = ''; }
-    const bp = (r.rawDesc && r.rawDesc.moveBP) || mv.bp;
+    const bp = ((r.rawDesc && r.rawDesc.moveBP) || mv.bp) * (x2 ? 2 : 1);
     const z = Object.assign(base, {
       bp, lo: Math.min(...rolls), hi: Math.max(...rolls), clo: Math.min(...crolls), chi: Math.max(...crolls),
       mx, hp, kills: rolls.filter(x => x >= hp).length, critKills: crolls.filter(x => x >= hp).length, n: rolls.length, ko,
       immune: Math.max(...rolls) === 0, rolls, crolls,
     });
     if (nm === 'Pursuit' && opt.theirs) {
-      try { const rs = flat(C.calculate(gen, att, def, mkMove(nm, {}, {basePower: mv.bp * 2}), field).damage); z.swLo = Math.min(...rs); z.swHi = Math.max(...rs); z.swKills = rs.filter(x => x >= hp).length;
+      try { const rs = flat(calcX(true, att, def, mv, field).damage); z.swLo = Math.min(...rs); z.swHi = Math.max(...rs); z.swKills = rs.filter(x => x >= hp).length;
         z.note = `Double power if you switch out: ${z.swLo}–${z.swHi} HP to the mon leaving.`; } catch (e) {}
     }
     return z;
@@ -138,6 +155,14 @@
       kills: Math.round(16 * rolls.filter(v => v >= hp).length / rolls.length), critKills: 0, n: 16, ko: '', rolls, crolls: rolls, immune: false,
       note: `${z.note} Shown for your ${y.name} when it survives.`});
   }
+  // Secret Power's 30% effect depends on the ground (game: BattleSetup_GetTerrainId). Sand (Route 113 ash, sandstorm) cuts accuracy; other tiles vary by where you stand.
+  function secretPower(f) {
+    const a = f.area || '';
+    if (f.weather === 'Sand' || /Route 113|Desert/i.test(a)) return {k: 'acc', txt: 'accuracy −1 (moves start to miss)'};
+    if (/Gym|Elite|Tower|Building|Hideout|Institute|Center|Ship|House|Museum/i.test(a)) return {k: 'par', txt: 'paralysis'};
+    if (/Cave|Tunnel|Path|Cavern|Mirage|Victory Road|Pyre|Mansion/i.test(a)) return {k: 'fl', txt: 'flinch'};
+    return {k: 'par', txt: 'paralysis (poison if you fight standing in tall grass, accuracy −1 on sand)'};
+  }
   // full calc both ways
   function run(meO, foeO, f) {
     const me = mkMon(meO), foe = mkMon(foeO);
@@ -148,6 +173,7 @@
       mine: me._moves.map(m => moveLine(me, foe, m, F.me)),
       theirs: foe._moves.map(m => moveLine(foe, me, m, F.foe, {theirs: true})),
     };
+    const sp = secretPower(f); for (const z of out.mine.concat(out.theirs)) if (fixMove(z.name) === 'Secret Power') { z.note = `30% extra effect here: ${sp.txt}.`; z.sp = sp; }
     out.theirs.forEach(z => { if (z.reactive) reactive(z, out.mine, foe, me); });
     return out;
   }
@@ -155,7 +181,8 @@
   // Kill seen (simulated roll, no crits) = +4. Damaging moves that aren't its strongest = -1.
   // Status moves, fixed/variable-power moves and 'discouraged' moves (Explosion, Hyper Beam...) aren't touched by that,
   // so they stay possible picks. Trainers without TryToFaint (AI flags without 2) pick randomly among moves that work.
-  const AI_DISC = ['Explosion', 'Self-Destruct', 'Dream Eater', 'Razor Wind', 'Sky Attack', 'Hyper Beam', 'Skull Bash', 'Solar Beam', 'Spit Up', 'Focus Punch', 'Superpower', 'Eruption', 'Water Spout', 'Overheat'];
+  // EK turned Superpower, Overheat, Sky Attack, Water Spout, Eruption and Spit Up into plain damage moves, so the AI rates them like any other
+  const AI_DISC = ['Explosion', 'Self-Destruct', 'Dream Eater', 'Razor Wind', 'Hyper Beam', 'Blast Burn', 'Hydro Cannon', 'Frenzy Plant', 'Skull Bash', 'Solar Beam', 'Focus Punch'];
   const AI_DYN = ['Magnitude', 'Present', 'Flail', 'Reversal', 'Low Kick', 'Seismic Toss', 'Night Shade', 'Sonic Boom', 'Dragon Rage', 'Super Fang', 'Psywave', 'Endeavor', 'Counter', 'Mirror Coat', 'Bide', 'Hidden Power'];
   const ST_SLP = ['Hypnosis', 'Sleep Powder', 'Spore', 'Sing', 'Lovely Kiss', 'Grass Whistle', 'Yawn'], ST_PAR = ['Thunder Wave', 'Stun Spore', 'Glare'],
     ST_PSN = ['Toxic', 'Poison Powder', 'Poison Gas'], WEATHER = {'Rain Dance': 'Rain', 'Sunny Day': 'Sun', Sandstorm: 'Sand', Hail: 'Hail'};
@@ -251,7 +278,7 @@
 
   // doubles: 'foes' = hits both foes (half damage while both are up, Gen 3 MOVE_TARGET_BOTH); 'all' = hits everyone else, partner too (full damage)
   function spreadOf(name) { let m; try { m = mkMove(fixMove(name)); } catch (e) { return null; } return m.target === 'allAdjacentFoes' ? 'foes' : m.target === 'allAdjacent' ? 'all' : null; }
-  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower, spreadOf};
+  root.EKLogic = {NOTE, DIST, gen, toID, fixMove, mkMon, mkMove, speedOf, fields, moveLine, run, nextMon, typesOf, eff, aiPicks, hiddenPower, spreadOf, sameMove, MH};
   if (typeof module !== 'undefined') module.exports = root.EKLogic;
 })(typeof window !== 'undefined' ? window : globalThis);
 // Browser port of eksav.py (+ badge read from eksav_edit.py). parseSave(ArrayBuffer, T) -> {trainer, save_index, badges, party, boxes}
@@ -873,6 +900,15 @@ function sideState(t, side, id) { const b = bat(t, true); return b[side][id] || 
 // gym leaders: everyone is at the level cap, 1 exp short of the next level (how the save prep leaves them)
 function leaderCap(t) { const i = t ? TIDX[t.n] : null; if (i == null || !LEADERS.includes(i)) return null; const c = capFor(i); return c && c.cap ? c.cap : null; }
 function fightLv(x, t) { const lv = lvOf(x), c = leaderCap(t); return c && lv < c ? c : lv; }
+// self-check: a party mon's stats in the save were worked out by the game itself. The calc must land on the same numbers; '' = they match
+function statClash(x) {
+  const m = x.m; if (!x.party || x.swapped || m.evoFrom || !m.stats || lvOf(x) !== m.level) return '';
+  try {
+    const c = L.mkMon({species: calcName(m.species), level: m.level, nature: m.nature, ivs: m.ivs, ability: m.ability, moves: []});
+    const r = Object.assign({}, c.rawStats, {hp: c.maxHP()});
+    return ['hp', 'atk', 'def', 'spa', 'spd', 'spe'].filter(k => m.stats[k] != null && r[k] !== m.stats[k]).map(k => `${k === 'hp' ? 'HP' : STATN[STATK.indexOf(k)]} ${r[k]}, save ${m.stats[k]}`).join('; ');
+  } catch (e) { return ''; }
+}
 function growthOf(x) { const k = key(x.m.species); return x.m.growth || D.sav.growth[k] || ((D.sav.sp || []).find(s => s && key(s[0]) === k) || [])[1] || null; }
 function meInput(x, t, over = {}) {
   const m = x.m, lv = over.level || fightLv(x, t);
@@ -891,7 +927,7 @@ function foeInput(m, t, j, over = {}) {
 }
 function fieldOf(t) {
   const f = bat(t).f;
-  return {weather: f.weather != null ? (f.weather || undefined) : t.w, badges: t.b, doubles: !!t.d, myReflect: !!f.myRef, myLightScreen: !!f.myLS, foeReflect: !!f.foeRef, foeLightScreen: !!f.foeLS};
+  return {area: t.a, weather: f.weather != null ? (f.weather || undefined) : t.w, badges: t.b, doubles: !!t.d, myReflect: !!f.myRef, myLightScreen: !!f.myLS, foeReflect: !!f.foeRef, foeLightScreen: !!f.foeLS};
 }
 function hpFrac(x, t) {
   const o = meInput(x, t); const s0 = statsOf(x); const mx = s0 ? s0.hp : 1;
@@ -1546,6 +1582,9 @@ function moveInfo(name) {
     if (was) o.ek.push(`${k} ${was.trim()} → ${now.trim()}`);
   }
   if (o.isNew) o.ek.unshift('New move in EK.');
+  // trainers' typed Hidden Powers (Hidden Power Grass...) are their own moves in EK: that type, power 70, not from IVs
+  const hpT = /^Hidden Power (\w+)$/.exec(raw);
+  if (hpT) { o.type = hpT[1]; o.bp = 70; o.eff = `Always ${hpT[1]} type, power 70.`; o.ch.type = 1; o.ch.bp = 1; o.ek = ['A trainer move in EK: the type and power are fixed, not from IVs.']; }
   o.cat = !o.bp && !['Seismic Toss', 'Night Shade', 'Dragon Rage', 'Sonic Boom', 'Psywave', 'Super Fang', 'Endeavor', 'Counter', 'Mirror Coat', 'Bide', 'Magnitude', 'Present', 'Flail', 'Reversal', 'Low Kick', 'Return', 'Frustration', 'Hidden Power', 'Spit Up', 'Beat Up'].includes(n) ? 'Status' : PHYS_T.includes(o.type) ? 'Physical' : 'Special';
   return o;
 }
@@ -1701,8 +1740,8 @@ function levelRow(me) {
   const lv = lvOf(me), cap = capFor(st.ti);
   return `<div class="lvrow"><span class="nm">${esc(label(me.m))}</span><div class="stp" data-lvq="${esc(me.k)}"><button data-d="-1" aria-label="Level down">−</button><b>Lv ${lv}</b><button data-d="1" aria-label="Level up">+</button></div>${lv !== me.m.level ? `<span class="mut sm">save ${me.m.level}</span>` : ''}</div>`;
 }
-// Battle = quick view of trainers (like the mastersheet). Plans = the planning hub with your mons, calcs and plans.
-function renderBattle() { if (st.tab === 'plans') renderPlans(); else renderQuick(); }
+// Battle = quick view of trainers (like the mastersheet); tap a mon for the calc, where plans are built. (The Plans page went in Dec 2026.)
+function renderBattle() { renderQuick(); }
 function trainerHead(t, withBeat) {
   const f = fieldOf(t), isB = beaten(t.n), cap = leaderCap(t);
   const extra = [f.weather ? (f.weather === 'Sand' ? 'Sandstorm' : f.weather) : '', t.tp != null ? 'Tag battle' : t.d ? 'Doubles' : '', !withBeat && cap ? `cap ${cap}` : ''].filter(Boolean);
@@ -1748,7 +1787,8 @@ function renderQuick() {
   const pn = t.tp != null ? D.trainers[t.tp].n : null, pb = pn ? bat(D.trainers[t.tp]) : {me: {}, foe: {}, f: {}};
   const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length || b.dbl || pb.dbl || Object.keys(pb.foe).length || (pn && (st.fainted[pn] || []).length);
   h += trainerHead(t, true);
-  if (st.plans[t.n]) h += `<button class="planlink" data-goplans>Battle plan for this fight <span>›</span></button>`;
+  const pn0 = st.plans[t.n], pSteps = pn0 ? (pn0.steps || []).filter(s => s.kind || s.txt || s.me || s.foe != null).length : 0;
+  if (pn0) h += `<button class="planlink" data-goplans>Battle plan · ${pSteps} step${pSteps === 1 ? '' : 's'} <span>›</span></button>`;
   const {ord, rank, koList} = foeOrder(t, activeMon());
   if (t.d) h += `<button class="dxopen" data-act="dbl"><b>Doubles calc</b><span>Both of theirs against both of yours, with the doubles AI</span><i>›</i></button>`;
   h += `<div class="foes q">${quickCards(t, ord, rank, koList, dead)}</div>`;
@@ -1774,63 +1814,6 @@ function quickCards(t, ord, rank, koList, dead, kot) {
       ${m.dz ? `<div class="qdz">${m.dz.map(esc).join(' · ')}</div>` : ''}</article>`;
   }
   return h;
-}
-function renderPlans() {
-  const t = D.trainers[st.ti];
-  let h = '';
-  const dead = new Set(st.fainted[t.n] || []);
-  const me = activeMon();
-  const plan = st.plans[t.n];
-  const b = bat(t); const f = fieldOf(t);
-  const touched = dead.size || Object.keys(b.me).length || Object.keys(b.foe).length || Object.keys(b.f).length;
-  h += trainerHead(t, false);
-  if (plan) h += planCard(t, plan);
-  else h += `<button class="planbtn" data-act="plan">＋ Plan this fight</button>`;
-  const gv = st.foeView !== 'detail';
-  // one "vs" picker instead of the Party/Box strip: the team calcs below are worked out against this mon
-  h += `<div class="pdesk"><div class="fhd"><b class="pdh">Their team</b><div class="fvt" role="group" aria-label="Team view"><button class="${gv ? 'on' : ''}" data-fv="glance">Glance</button><button class="${gv ? '' : 'on'}" data-fv="detail">Details</button></div></div>
-    ${curSave() ? `<button class="vsel" data-act="pickme"><span class="mut">Calcs vs</span>${me ? `${spr(me.m.species, 30)}<b>${esc(label(me.m))}</b><span class="mut">Lv${fightLv(me, t)}</span>` : '<span class="mut">pick a mon</span>'}<span class="wc">▾</span></button>` : `<button class="vsel" data-act="load"><span class="mut">Load your .sav to see calcs vs your team</span></button>`}`;
-  h += `<div class="foes${gv ? ' g' : ''}">`;
-  const {ord, rank, koList} = foeOrder(t, me);
-  ord.forEach(j => {
-    const m = t.m[j];
-    const nx = me && !dead.has(j) ? L.nextMon(t.m, dead, j, {species: calcName(me.m.species), ability: me.m.ability}, f.weather) : null;
-    const fs = b.foe[j] || {};
-    const mods = [];
-    if (fs.hp != null) { try { const mx = L.mkMon(foeInput(m)).maxHP(); mods.push(`HP ${Math.round(100 * fs.hp / mx)}%`); } catch (e) {} }
-    if (fs.st) mods.push(fs.st.toUpperCase());
-    if (fs.b) for (const [k, v] of Object.entries(fs.b)) mods.push(`${STATN[STATK.indexOf(k)]} ${v > 0 ? '+' : ''}${v}`);
-    const rk = rank[j];
-    if (gv) {
-      const tagG = rk != null ? `<span class="lead${rk === 0 ? ' nx1' : ' nxn'}">${rk === 0 ? 'NEXT' : ['', '2ND', '3RD', '4TH', '5TH', '6TH'][rk] || ''}</span>` : !koList.length && (j === 0 || (t.d && j === 1)) ? '<span class="lead">LEAD</span>' : '';
-      h += `<article class="foe g${dead.has(j) ? ' dead' : ''}${rk === 0 ? ' upnext' : ''}" data-j="${j}">${tagG}
-        <div class="gr"><div class="gid">${spr(m.s, 34)}<div class="gn"><b>${esc(m.s)}<span class="lv">${m.l}</span></b>${m.i ? `<div class="gm gi">◆ ${esc(m.i)}</div>` : ''}<div class="gm">${esc(m.a)} · ${esc(m.n)}</div></div></div>
-          <div class="gmv">${m.m.map((x, i) => { const inf = mvInfo(x); return `<span class="gmc" data-gm="${j}-${i}" data-mvi="${esc(String(x).replace(/[*?]$/, ''))}" style="background:${TYPE_C[inf ? inf.t : ''] || '#888'}">${esc(shortMv(String(x).replace(/[*?]$/, '')))}</span>`; }).join('')}</div>
-          <button class="kobtn" data-act="ko" aria-label="${dead.has(j) ? 'Undo faint' : 'Mark fainted'}">${dead.has(j) ? '✕' : SKULL}</button></div>
-        <div class="gbt"><span class="gs" data-gs="${j}">${me && !dead.has(j) ? '<span class="mut">…</span>' : ''}</span>${m.dz ? `<span class="gdz">${m.dz.map(esc).join(' · ')}</span>` : ''}</div></article>`;
-      return;
-    }
-    h += `<article class="foe${dead.has(j) ? ' dead' : ''}${rk === 0 ? ' upnext' : ''}" data-j="${j}">
-      ${rk != null ? `<span class="lead${rk === 0 ? ' nx1' : ' nxn'}">${rk === 0 ? 'COMES OUT NEXT' : ['', '2ND', '3RD', '4TH', '5TH', '6TH'][rk] || ''}</span>` : !koList.length && (j === 0 || (t.d && j === 1)) ? '<span class="lead">LEAD</span>' : ''}
-      <div class="ft">${spr(m.s, 64)}
-        <div><div class="nm">${esc(m.s)}<span class="lv">Lv${m.l}</span></div>
-          <div class="meta">${m.i ? `<b>${esc(m.i)}</b> · ` : ''}${esc(m.a)} · ${esc(m.n)}</div>
-          <div class="meta">${typesOf(m.s).map(tyb).join(' ')}${mods.length ? ` <span class="modc">${mods.map(esc).join(' · ')}</span>` : ''}</div></div>
-        <div class="side"><span class="xp">+${m.x}</span><button class="kobtn" data-act="ko" aria-label="Mark fainted">${dead.has(j) ? '✕' : SKULL}</button></div></div>
-      <div class="mvs">${m.m.map(x => mchip(x)).join('')}</div>
-      ${m.dz ? `<div class="dz">${m.dz.map(d => `<span>${esc(d)}</span>`).join('')}</div>` : ''}
-      <div class="sum" data-sum="${j}">${me ? '<span class="mut">Calculating…</span>' : ''}</div>
-      ${nx ? `<div class="nx"><span class="ar">If KO'd →</span>${spr(t.m[nx.idx].s, 32)}<b>${esc(t.m[nx.idx].s)}</b><span class="ph" title="Phase ${nx.phase}">P${nx.phase}</span><span class="mut" style="font-size:12px">${esc(nx.move || '')}</span></div>` : ''}
-    </article>`;
-  });
-  if (gv && me) h += `<p class="glg"><span><i class="r"></i>kills ${esc(label(me.m))}</span><span><i class="y"></i>crit kills</span><span><i class="d"></i>AI likely pick</span></p>`;
-  if (t.d) h += `<p class="mut" style="font-size:12.5px;margin:8px 4px 0">Doubles: the next-mon guesses use your selected mon as the one on the field.</p>`;
-  else if (koList.length && me) h += `<p class="mut" style="font-size:12.5px;margin:8px 4px 0">Order after your KO: who the switch-in AI sends next against ${esc(label(me.m))}. Pick a different mon above to see it change.</p>`;
-
-  h += `</div><div class="tot"><span></span>${touched ? '<button class="resetk" data-act="resetko">Reset fight</button>' : ''}</div></div>`;
-  h += plansSection();
-  $('#v-plans').innerHTML = h; mem.enter = null; applyTheme();
-  if (me) setTimeout(() => gv ? fillGlance(t, me) : fillSums(t, me), 0);
 }
 function partyToCap() {
   const cap = capFor(st.ti); if (!cap || !cap.cap) return;
@@ -1888,8 +1871,8 @@ function closeSheet() {
   const sh = $('#sheet');
   if (sh.classList.contains('on')) { sh.classList.add('out'); clearTimeout(sheetT); sheetT = setTimeout(() => sh.classList.remove('out'), 190); }
   sh.classList.remove('on'); document.body.style.overflow = ''; closeMonPick();
-  if (mem.calc) { mem.calc = null; if (st.calcOpen) { st.calcOpen = null; touchState(); } if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); }
-  if (mem.dbl) { mem.dbl = null; if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); }
+  if (mem.calc) { mem.calc = null; if (st.calcOpen) { st.calcOpen = null; touchState(); } if (st.tab === 'battle') renderBattle(); }
+  if (mem.dbl) { mem.dbl = null; if (st.tab === 'battle') renderBattle(); }
   if (mem.afterClose) { const f = mem.afterClose; mem.afterClose = null; f(); }
   if (mem.needRender) { mem.needRender = false; rerender(); }
 }
@@ -1919,7 +1902,7 @@ function openPicker() {
     $('#tq').addEventListener('input', e => draw(e.target.value));
   });
 }
-function gotoTrainer(i) { st.ti = i; mem.showTrainer = false; touchState(); closeSheet(); setTab(st.tab === 'plans' ? 'plans' : 'battle', true); window.scrollTo({top: 0}); }
+function gotoTrainer(i) { st.ti = i; mem.showTrainer = false; touchState(); closeSheet(); setTab('battle', true); window.scrollTo({top: 0}); }
 
 // ---- where to go next: 1–2 lines per stretch of the game, above the trainer name on the Battle tab.
 // Encounter routing follows Aubs' EK guide (it wins any disagreement); the rest is the Emerald storyline.
@@ -1983,55 +1966,9 @@ function routeTip(t) {
   return `<div class="rtip"><span class="rtk">Next</span><p>${esc(ROUTE_TIPS[k])}</p><button class="rtx" data-act="hidetips" aria-label="Hide route tips">×</button></div>`;
 }
 // ================= small mon tiles, quick sums, plan card
-function monTile(x, on, t, px = 48) {
-  const m = x.m, hp = hpFrac(x, t), lv = lvOf(x);
-  return `<button class="mm${on ? ' on' : ''}${x.party ? ' pty' : ''}" data-me="${esc(x.k)}">${spr(m.species, px)}<span class="nm">${esc(label(m))}</span><span class="lv">Lv${lv}${lv !== m.level ? '<b class="up">↑</b>' : ''}</span><span class="hpb"><i class="${hp < .2 ? 'r' : hp < .5 ? 'y' : ''}" style="width:${Math.round(hp * 100)}%"></i></span></button>`;
-}
-function fillSums(t, me) {
-  if (D.trainers[st.ti] !== t) return;
-  const f = fieldOf(t);
-  t.m.forEach((m, j) => {
-    const el = $(`[data-sum="${j}"]`); if (!el) return;
-    try {
-      const r = L.run(meInput(me, t), foeInput(m, t, j), f);
-      const best = arr => arr.filter(x => !x.status && !x.err).sort((a, b) => b.hi - a.hi || b.lo - a.lo)[0];
-      const bm = best(r.mine), bt = best(r.theirs);
-      const pct = (x, mx) => Math.round(100 * x / mx);
-      const spd = r.sMe > r.sFoe ? `<span class="good">You first</span> ${r.sMe} vs ${r.sFoe}` : r.sMe < r.sFoe ? `<span class="bad">They're first</span> ${r.sFoe} vs ${r.sMe}` : `<span class="bad">Speed tie</span> ${r.sMe}`;
-      let h = `<div class="l"><span class="k">Speed</span><span>${spd}</span></div>`;
-      h += bm ? `<div class="l"><span class="k">You</span><span><b>${esc(bm.name)}</b> ${pct(bm.lo, bm.mx)}–${pct(bm.hi, bm.mx)}% · <span class="${bm.kills === bm.n ? 'good' : ''}">${esc(koShort(bm.ko) || '—')}</span></span></div>` : `<div class="l"><span class="k">You</span><span class="mut">No damaging moves</span></div>`;
-      if (bt) {
-        const ohko = bt.kills > 0, ck = bt.critKills > 0;
-        h += `<div class="l"><span class="k">Them</span><span><b>${esc(bt.name)}</b> ${pct(bt.lo, bt.mx)}–${pct(bt.hi, bt.mx)}% · <span class="${ohko ? 'bad' : ''}">${esc(koShort(bt.ko) || '—')}</span>${!ohko && ck ? ' · <span class="bad">crit kills</span>' : ''}</span></div>`;
-      }
-      el.innerHTML = h;
-    } catch (e) { el.innerHTML = `<span class="mut">Calc unavailable for this matchup</span>`; }
-  });
-}
 function aiTarget(x, t) {
   const o = meInput(x, t); let ty = L.typesOf(o.species);
   return {types: ty, ability: o.ability, status: o.status, weather: fieldOf(t).weather};
-}
-function fillGlance(t, me) {
-  if (D.trainers[st.ti] !== t) return;
-  const f = fieldOf(t), dead = new Set(st.fainted[t.n] || []);
-  t.m.forEach((m, j) => {
-    const el = $(`[data-gs="${j}"]`); if (!el || dead.has(j)) return;
-    try {
-      const r = L.run(meInput(me, t), foeInput(m, t, j), f);
-      const picks = new Set(L.aiPicks(r.theirs, aiTarget(me, t), t.ai).map(p => p.z.name));
-      r.theirs.forEach((z, i) => {
-        const c = $(`[data-gm="${j}-${i}"]`); if (!c) return;
-        c.classList.toggle('k', !z.status && !z.err && z.kills > 0); c.classList.toggle('c', !z.status && !z.err && !(z.kills > 0) && z.critKills > 0);
-        c.classList.toggle('ai', picks.has(z.name));
-      });
-      const dm = r.mine.filter(x => !x.status && !x.err && !x.immune), safe = dm.filter(x => !/Explosion|Self-Destruct/.test(x.name));
-      const bm = (safe.length ? safe : dm).sort((a, b) => b.hi - a.hi || b.lo - a.lo)[0];
-      const myFirst = r.sMe > r.sFoe, tie = r.sMe === r.sFoe;
-      const ko = bm ? (bm.kills === bm.n ? 'OHKO' : bm.kills ? (bm.pct ? `OHKO ${bm.kills}%` : `OHKO ${bm.kills}/${bm.n}`) : ((/(\d+)HKO/.exec(bm.ko || '') || [])[1] ? (/(\d+)HKO/.exec(bm.ko)[1] + 'HKO') : `${Math.round(100 * bm.hi / bm.mx)}%`)) : '';
-      el.innerHTML = `<span class="${tie ? 'tie' : myFirst ? 'good' : 'bad'}">${tie ? '= tie' : myFirst ? '▲ you first' : '▼ they first'}</span>${bm ? ` · <b>${esc(shortMv(bm.name))}</b> <span class="${bm.kills === bm.n ? 'good' : ''}">${esc(ko)}</span>` : ''}`;
-    } catch (e) { el.innerHTML = '<span class="mut">no calc</span>'; }
-  });
 }
 // several plans per fight: the open one lives at the top level (so every other screen just reads st.plans[name]),
 // the others wait in .alts; each has a pid so tabs keep a stable order
@@ -2081,24 +2018,6 @@ function planMonsRow(t, p, sim, tap) {
     return `<${tap ? `button data-pmon="${esc(y.k)}"` : 'span'} class="pmon">${spr(y.m.species, 30)}<span><b>${esc(label(y.m))}</b><i>${i === 0 && label(y.m) === p.lead ? 'lead · ' : ''}Lv ${a}${b > a ? `→${b}` : ''}</i></span></${tap ? 'button' : 'span'}>`; }).join('')}</div>`;
 }
 const capNote = cap => cap ? `<p class="capn">Gym leader · everyone at Lv ${cap}, 1 exp from ${cap + 1}. KOs level mons up as the plan goes.</p>` : '';
-function planCard(t, p) {
-  const steps = (p.steps || []).filter(s => s.kind || s.txt || s.foe != null || s.me);
-  const all = plansOf(t.n), act = all.find(x => x.active) || {};
-  if (st.planMin[t.n]) return `<button class="card plan pmin" data-planmin="${esc(t.n)}"><b>Battle plan</b><span class="mut grow">${all.length > 1 ? `${esc(planName(t.n, act))} of ${all.length} · ` : ''}${steps.length} step${steps.length === 1 ? '' : 's'}</span><span class="chev">▸</span></button>`;
-  const sim = simPlan(t, steps);
-  return `<div class="card plan"><div class="hd"><b>Battle plan</b><span class="grow"></span><button class="ib" data-planadd aria-label="Start another plan for this fight">＋</button><button class="btn sm" data-act="plan">Edit</button><button class="ib" data-planmin="${esc(t.n)}" aria-label="Minimise plan">▾</button></div>
-    ${all.length > 1 ? `<div class="ptabs">${all.map(x => `<button class="${x.active ? 'on' : ''}" data-plansw="${x.pid || 1}">${esc(planName(t.n, x))}</button>`).join('')}</div>` : ''}
-    ${planMonsRow(t, p, sim, false)}${steps.length ? capNote(sim.cap) : ''}
-    ${steps.length ? `<ol class="steps" data-drag="${esc(t.n)}">${steps.map((s, i) => s.kind ? `<li class="sxw" data-sx="${(p.steps || []).indexOf(s)}" data-dragi="${(p.steps || []).indexOf(s)}"><div class="skb">${stepBody(t, s, sim[i])}</div></li>` : `<li data-dragi="${(p.steps || []).indexOf(s)}"><div>${s.foe != null && t.m[s.foe] ? `<span class="vs">vs ${esc(t.m[s.foe].s)}</span>` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}${s.txt ? `${s.foe != null || s.me ? ': ' : ''}${esc(s.txt)}` : ''}</div></li>`).join('')}</ol>` : (planEmpty(p) ? '<p class="mut sm" style="margin:6px 2px 0">Empty plan. Tap Edit, or ＋ on a move in the calc.</p>' : '')}
-    ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ''}</div>`;
-}
-
-
-function openMePicker() {
-  const me = activeMon();
-  openMonPick('Calcs vs', myPickItems(me ? me.k : null), v => { st.active = v; touchState(); renderBattle(); });
-}
-
 // ================= calc sheet (every change is stored per fight)
 function openCalc(j, mk, tt) {
   const t = tt || D.trainers[st.ti]; const me = activeMon();
@@ -2118,7 +2037,8 @@ function drawCalc(resultsOnly) {
   if (c.lvAt && (c.lvAt.k !== x.k || c.lvAt.j !== c.j)) c.lvAt = null;
   // the plan's view of this matchup (at the step you tapped, or where the plan ends): HP, boosts with sources, status, field
   const V = planView(t, x, c.j, stg);
-  let meO = meInput(x, t, stg ? {level: stg.inf.lv} : c.lvAt && c.lvAt.lv ? {level: c.lvAt.lv} : {}), foeO = foeInput(foeSet, t, c.j);
+  const planLv = !stg && !(c.lvAt && c.lvAt.lv) && !c.noPlanHP && V.lv && V.lv !== fightLv(x, t) ? V.lv : null;
+  let meO = meInput(x, t, stg ? {level: stg.inf.lv} : c.lvAt && c.lvAt.lv ? {level: c.lvAt.lv} : planLv ? {level: planLv} : {}), foeO = foeInput(foeSet, t, c.j);
   const usePs = stg || (!c.noPlanHP && (V.my || V.foe)), ps = V, pd = V.meB ? {b: V.meB.b, why: []} : null;
   // live tweaks you made in the calc (outside a step) sit on top of the plan
   const manMe = stg ? {} : ms.b || {}, manFoe = stg ? {} : fs.b || {};
@@ -2126,6 +2046,8 @@ function drawCalc(resultsOnly) {
   if (stg || ms.st == null) { if (V.myS != null) meO.status = V.myS; } if (stg || fs.st == null) foeO.status = V.foeS || (stg ? '' : foeO.status || '');
   if (usePs && V.my) meO.curHP = Math.max(1, V.my[0]);
   if (usePs && V.foe) { foeO.curHP = Math.max(1, V.foe[1]); delete foeO.hpPct; }
+  // HP typed in the calc while a plan exists: a what-if here only (the plan keeps its own start)
+  if (!stg && c.noPlanHP && c.hpOv) { const a = c.hpOv.me[x.k], b2 = c.hpOv.foe[c.j]; if (a != null) meO.curHP = a; if (b2 != null) { foeO.curHP = b2; delete foeO.hpPct; } }
   if (V.myGone) meO.item = ''; if (V.foeGone) foeO.item = '';
   // what the boost steppers and chips show: the total in play, and where each part came from
   ms = Object.assign({}, ms, {b: meO.boosts, st: meO.status}); fs = Object.assign({}, fs, {b: foeO.boosts, st: foeO.status});
@@ -2136,8 +2058,10 @@ function drawCalc(resultsOnly) {
   const meMax = L.mkMon(Object.assign({}, meO, {curHP: undefined})).maxHP();
   const meHP = Math.min(meMax, meO.curHP != null ? meO.curHP : meMax);
   const foeMax = L.mkMon(foeInput(foeSet)).maxHP();
-  const foeHP = Math.min(foeMax, foeO.curHP != null ? foeO.curHP : foeMax);
-  const psTxt = stg ? [] : [ps.foe && usePs ? `${t.m[c.j].s} on ${ps.foe[1]}/${foeMax} (your min rolls${ps.foe[0] !== ps.foe[1] ? `, ${ps.foe[0]} on your max` : ''})` : '',
+  // down in the plan (your min roll KOs it): shown on 0 HP with the skull on; the calc itself still needs 1 HP to run
+  const planKO = !!(usePs && V.foe && V.foe[1] <= 0), koOn = planKO || (st.fainted[t.n] || []).includes(c.j);
+  const foeHP = planKO ? 0 : Math.min(foeMax, foeO.curHP != null ? foeO.curHP : foeMax);
+  const psTxt = stg ? [] : [planKO ? `${t.m[c.j].s} is down (your min rolls)` : ps.foe && usePs ? `${t.m[c.j].s} on ${ps.foe[1]}/${foeMax} (your min rolls${ps.foe[0] !== ps.foe[1] ? `, ${ps.foe[0]} on your max` : ''})` : '',
     ps.my && usePs ? `${label(x.m)} on ${ps.my[0]}/${meMax} (their max rolls)` : '', ps.foeGone ? `their ${ps.foeGone} is used` : '', ps.myGone ? `your ${ps.myGone} is used` : ''].filter(Boolean);
   // weather and screens: what you set by hand wins, then the plan's, then the trainer's default
   const f = fieldOf(t), pf = V.field;
@@ -2164,7 +2088,7 @@ function drawCalc(resultsOnly) {
   const sp = r.sMe > r.sFoe ? ['f', 'You move first'] : r.sMe < r.sFoe ? ['s', 'They move first'] : ['t', 'Speed tie'];
   let nxl = '';
   if (!t.d) {
-    const dd = new Set(st.fainted[t.n] || []); dd.delete(c.j);
+    const dd = new Set([...(st.fainted[t.n] || []), ...((V.down) || [])]); dd.delete(c.j);
     const nx = t.m.length > 1 ? L.nextMon(t.m, dd, c.j, {species: calcName(x.m.species), ability: x.m.ability}, f.weather) : null;
     const left = t.m.filter((_, j) => j !== c.j && !dd.has(j)).length;
     nxl = nx && !dd.has(nx.idx) && nx.idx !== c.j ? `<button class="nxc" data-gofoe="${nx.idx}"><span class="mut">If you KO ${esc(foeSet.s)} →</span>${spr(t.m[nx.idx].s, 28)}<b>${esc(t.m[nx.idx].s)}</b><span class="mut">comes in${nx.move ? ` for its ${esc(nx.move)}` : ''}</span><span class="go">›</span></button>`
@@ -2175,7 +2099,8 @@ function drawCalc(resultsOnly) {
     <div class="rh">${esc(foeSet.s)} → you</div><div class="res c">${rows(r.theirs, false)}</div>`;
   if (resultsOnly) { $('#cres').innerHTML = results; drawCalcPlan(); return; }
   const lv = meO.level, cap = leaderCap(t);
-  const lvNote = c.lvAt && c.lvAt.lv ? `plan level at this step` : cap && lv === cap ? `cap · 1 exp from ${cap + 1}` : lv !== x.m.level ? `save Lv ${x.m.level}` : '';
+  const lvNote = c.lvAt && c.lvAt.lv ? `plan level at this step` : planLv ? `plan level by the end of the plan` : cap && lv === cap ? `cap · 1 exp from ${cap + 1}` : lv !== x.m.level ? `<b class="lvw">you set this · save says Lv ${x.m.level}</b>` : x.m.level_note === '~' ? `<b class="lvw">level is a guess · check your PC</b>` : '';
+  const statBad = statClash(x), lvNote2 = statBad ? `<b class="lvw">Calc stats don't match your save (${esc(statBad)})</b>` : '';
 
   const meSt = ms.st != null ? ms.st : (x.m.status || '');
   const stat = (side, cur) => `<div class="seg" data-st="${side}">${['', 'par', 'brn', 'psn', 'tox', 'slp'].map(s => `<button class="${s === cur ? 'on' : ''}" data-v="${s}">${s ? s.toUpperCase() : 'OK'}</button>`).join('')}</div>`;
@@ -2201,13 +2126,14 @@ function drawCalc(resultsOnly) {
   const hpMini = (v, mx) => { const p = Math.max(0, Math.min(100, 100 * v / mx)); return `<div class="hpm"><i class="hb-${p > 50 ? 'g' : p > 20 ? 'y' : 'r'}" style="width:${p}%"></i></div>`; };
   const wx = f.weather ? `<div class="fldr"><span class="bch wx">${esc(f.weather === 'Sand' ? 'Sandstorm' : f.weather)}${V.field && V.field.weather === f.weather && V.field.wt > 0 && V.field.wt < 99 ? ` · ${V.field.wt} turn${V.field.wt === 1 ? '' : 's'} left` : ''}</span></div>` : '';
   const dback = t.d ? `<button class="dback" data-todbl>‹ Back to the doubles calc <span class="mut">this is one matchup on its own</span></button>` : '';
+  const planTop = ($('#cplan') || {}).scrollTop || 0;
   $('#cb').innerHTML = `${dback}${stageBar}<div class="cgrid"><div class="cmain"><div class="vs2 c">
     <div class="side2"><button class="whob" data-pick="me" aria-label="Change your mon">${spr(x.m.species, 34)}<span class="wn">${esc(label(x.m))}</span><span class="wc">▾</span></button>
       <div class="lvr"><span class="mut">Lv</span><button class="sb" data-lvd="-1" aria-label="Level down" ${cap && lv <= cap && !c.lvAt ? 'disabled' : ''}>−</button><input class="lvin" id="cLv" type="number" inputmode="numeric" min="1" max="100" value="${lv}" aria-label="Level"><button class="sb" data-lvd="1" aria-label="Level up">+</button></div>
-      ${lvNote ? `<div class="mut sm2">${lvNote}</div>` : ''}
+      ${lvNote ? `<div class="mut sm2">${lvNote}</div>` : ''}${lvNote2 ? `<div class="sm2">${lvNote2}</div>` : ''}
       <div class="iar"><button class="ia it mine${x.m.itemFrom != null ? ' chg' : ''}" data-myitem="${esc(x.k)}" aria-label="Change held item">${x.m.item ? '◆ ' + esc(x.m.item) : '＋ Item'}</button>${chipIA('ab', x.m.ability)}</div>
       <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cMeHP" type="number" inputmode="numeric" min="1" max="${meMax}" value="${meHP}" aria-label="Your HP"><span class="mut">/ ${meMax}</span><button class="sb w" data-full="me">Full</button></div>${hpMini(meHP, meMax)}${chipsOf('me', meO.boosts, meO.status)}</div>
-    <div class="side2"><div class="whorow"><button class="whob" data-pick="foe" aria-label="Change their mon">${spr(foeSet.s, 34)}<span class="wn">${esc(foeSet.s)} <span class="mut">${foeSet.l}</span></span><span class="wc">▾</span></button><button class="kobtn${(st.fainted[t.n] || []).includes(c.j) ? ' on' : ''}" data-cko aria-label="${(st.fainted[t.n] || []).includes(c.j) ? 'Undo faint' : 'Mark fainted'}">${(st.fainted[t.n] || []).includes(c.j) ? '✕' : SKULL}</button></div>
+    <div class="side2"><div class="whorow"><button class="whob" data-pick="foe" aria-label="Change their mon">${spr(foeSet.s, 34)}<span class="wn">${esc(foeSet.s)} <span class="mut">${foeSet.l}</span></span><span class="wc">▾</span></button><button class="kobtn${koOn ? ' on' : ''}" data-cko${planKO ? '="plan"' : ''} aria-label="${koOn ? 'Undo faint' : 'Mark fainted'}">${koOn ? '✕' : SKULL}</button></div>
       <div class="iar">${chipIA('it', foeSet.i)}${chipIA('ab', foeSet.a)}</div>
       <div class="hpr"><span class="mut">HP</span><input class="hpin" id="cFoeHP" type="number" inputmode="numeric" min="1" max="${foeMax}" value="${foeHP}" aria-label="Their HP"><span class="mut">/ ${foeMax}</span><button class="sb w" data-full="foe">Full</button></div>${hpMini(foeHP, foeMax)}${chipsOf('foe', foeO.boosts, foeO.status)}</div></div>${wx}
     <div id="cinfo"></div>
@@ -2220,7 +2146,7 @@ function drawCalc(resultsOnly) {
       <label class="f">Screens</label><div class="seg" data-scr>${[['myRef', 'Your Reflect'], ['myLS', 'Your Light Screen'], ['foeRef', 'Their Reflect'], ['foeLS', 'Their Light Screen']].map(([k, n]) => `<button class="${f[k] ? 'on' : ''}" data-v="${k}">${n}</button>`).join('')}</div>
       <p class="mut" style="font-size:12.5px">Badge boosts for this point in the game are applied automatically (${esc(BADGE_TXT[t.b])}). ${stg ? 'At a step, what you set here is saved on that step and carries through the rest of the plan.' : 'The numbers above include the plan (boosts, drops, status, weather); what you set here goes on top. “Reset fight” on the trainer page clears your own settings.'}</p>
     </details></div><div class="cplan" id="cplan"></div></div>`;
-  drawCalcPlan(); drawInfo();
+  drawCalcPlan(); drawInfo(); if (planTop) $('#cplan').scrollTop = planTop;
 }
 function chipIA(kind, name) {
   if (!name) return kind === 'it' ? '<span class="ia none">No item</span>' : '';
@@ -2240,10 +2166,34 @@ function drawInfo() {
 function calcEvents(e) {
   const c = mem.calc; if (!c) return false;
   const tg = e.target, t = c.t;
+  // at a stage: insert a step there (the stage moves past it) or change the step itself
+  const stageInsert = (step, replace) => {
+    const stg = calcStage(c); if (!stg) return false;
+    const P = clone(stg.p), cur = P.steps[stg.i];
+    if (replace && replace(cur)) { cur.mv = step.mv; savePlanObj(t, P); c.at = {i: stg.i, sig: stepSig(cur)}; toast(`Step ${stg.n} now: ${shortMv(step.mv)}. The rest of the plan updates from here.`, 2200); }
+    else {
+      // on a switch step, a move or foe move for the mon coming in goes right after the switch
+      const after = cur.kind === 'switch' && step.kind !== 'switch' && (stepMon(cur) || {}).k === step.mk, pos = after ? stg.i + 1 : stg.i;
+      P.steps.splice(pos, 0, step); savePlanObj(t, P);
+      const nx = P.steps[pos + 1];
+      if (nx && nx.kind) c.at = {i: pos + 1, sig: stepSig(nx)}; else { c.at = null; if (step.mk) { c.k = step.mk; st.active = step.mk; } }
+      toast(`Added at step ${stg.n + (after ? 1 : 0)}. The rest of the plan updates from here.`, 2200);
+    }
+    drawCalc(); return true;
+  };
   const pk = tg.closest('[data-pick]');
   if (pk) {
-    if (pk.dataset.pick === 'me') openMonPick('Your mon', myPickItems(calcMe().k), k => { c.at = null; c.info = null; c.k = k; st.active = k; touchState(); drawCalc(); });
-    else { const dd = new Set(st.fainted[t.n] || []); openMonPick(`${t.n.replace(/ @ .*$/, '')}'s team`, t.m.map((m, i) => ({id: String(i), sp: m.s, name: m.s, sub: `Lv${m.l}`, on: i === c.j, dim: dd.has(i)})), v => { c.at = null; c.j = +v; st.calcOpen = {n: t.n, j: c.j}; touchState(); drawCalc(); }); }
+    if (pk.dataset.pick === 'me') openMonPick('Your mon', myPickItems(calcMe().k), k => {
+      const y = alive().find(z => z.k === k);
+      const stg = c.at && y && k !== calcMe().k ? calcStage(c) : null;
+      if (stg) {
+        // at a plan step: switch to it right here; the calc stays on that switch, showing the mon you picked
+        const P = clone(stg.p), sw = {kind: 'switch', foe: c.j, me: label(y.m), mk: k, txt: ''};
+        P.steps.splice(stg.i, 0, sw); savePlanObj(t, P); c.at = {i: stg.i, sig: stepSig(sw)}; c.k = k; st.active = k; c.info = null;
+        toast(`Added at step ${stg.n}: switch to ${label(y.m)}. Moves you add now go after it.`, 2400); drawCalc(); return;
+      }
+      c.at = null; c.info = null; c.k = k; st.active = k; touchState(); drawCalc(); }, isBoss(t) ? {t, foes: [t.m[c.j]]} : null);
+    else { const dd = new Set([...(st.fainted[t.n] || []), ...(c.noPlanHP ? [] : planView(t, calcMe(), c.j, calcStage(c)).down || [])]); openMonPick(`${t.n.replace(/ @ .*$/, '')}'s team`, t.m.map((m, i) => ({id: String(i), sp: m.s, name: m.s, sub: `Lv${m.l}`, on: i === c.j, dim: dd.has(i)})), v => { c.at = null; c.j = +v; st.calcOpen = {n: t.n, j: c.j}; touchState(); drawCalc(); }); }
     return true;
   }
   if (tg.closest('[data-todbl]')) { openDoubles(c.dblHome || t); return true; }
@@ -2260,19 +2210,11 @@ function calcEvents(e) {
     else if (sn.dataset.stage !== '') enterStage(t, +sn.dataset.stage);
     return true;
   }
-  // at a stage: insert a step there (the stage moves past it) or change the step itself
-  const stageInsert = (step, replace) => {
-    const stg = calcStage(c); if (!stg) return false;
-    const P = clone(stg.p), cur = P.steps[stg.i];
-    if (replace && replace(cur)) { cur.mv = step.mv; savePlanObj(t, P); c.at = {i: stg.i, sig: stepSig(cur)}; toast(`Step ${stg.n} now: ${shortMv(step.mv)}. The rest of the plan updates from here.`, 2200); }
-    else { P.steps.splice(stg.i, 0, step); savePlanObj(t, P); c.at = {i: stg.i + 1, sig: stepSig(P.steps[stg.i + 1])}; toast(`Added at step ${stg.n}. The rest of the plan updates from here.`, 2200); }
-    drawCalc(); return true;
-  };
   const af = tg.closest('[data-addfoe]');
   if (af) {
     e.preventDefault();
     const x = calcMe();
-    if (c.at && stageInsert({kind: 'foe', foe: c.j, me: label(x.m), mk: x.k, mv: af.dataset.addfoe, txt: ''}, q => q.kind === 'foe' && q.foe === c.j && (stepMon(q) || {}).k === x.k)) return true;
+    if (c.at && stageInsert({kind: 'foe', foe: c.j, me: label(x.m), mk: x.k, mv: af.dataset.addfoe, txt: '', pair: 'next'}, q => q.kind === 'foe' && q.foe === c.j && (stepMon(q) || {}).k === x.k)) return true;
     c.lvAt = null; c.noPlanHP = false;
     addStep(t, {kind: 'foe', foe: c.j, me: label(x.m), mk: x.k, mv: af.dataset.addfoe, txt: ''});
     drawCalc(); toast(`Added: ${t.m[c.j].s} uses ${af.dataset.addfoe}`); return true;
@@ -2280,6 +2222,12 @@ function calcEvents(e) {
   const ck = tg.closest('[data-cko]');
   if (ck) {
     const arr = (st.fainted[t.n] || []).filter(v => v !== c.j), was = arr.length !== (st.fainted[t.n] || []).length;
+    if (ck.dataset.cko === 'plan') {
+      // the plan KOs it: undo means looking at it on your own HP numbers (at a step, the plan decides)
+      if (c.at) { toast('The plan has it down by this step', 2000); return true; }
+      if (arr.length) st.fainted[t.n] = arr; else delete st.fainted[t.n];
+      c.noPlanHP = true; touchState(); drawCalc(); renderBattle(); return true;
+    }
     if (!was) arr.push(c.j);
     if (arr.length) st.fainted[t.n] = arr; else delete st.fainted[t.n];
     touchState();
@@ -2324,18 +2272,19 @@ function calcEvents(e) {
     const s = (st.plans[t.n] || {steps: []}).steps[+pg.dataset.pgo]; if (!s) return true;
     const y = stepMon(s); if (y) { c.k = y.k; st.active = y.k; }
     if (s.foe != null && t.m[s.foe]) { c.j = s.foe; st.calcOpen = {n: t.n, j: c.j}; }
-    touchState(); drawCalc(); $('#sheetPn').scrollTop = 0; return true;
+    touchState(); keepStep(`[data-pgo="${pg.dataset.pgo}"]`, drawCalc); return true;
   }
   if (tg.closest('[data-openplan]')) { closeSheet(); openPlan(); return true; }
   const lvb = tg.closest('[data-lvd]');
   if (lvb) {
     const y = calcMe(), cur = c.lvAt ? c.lvAt.lv : fightLv(y, t); c.lvAt = null; setLevel(y, cur + +lvb.dataset.lvd, () => drawCalc()); return true;
   }
-  if (tg.closest('[data-planhp]')) { c.noPlanHP = !c.noPlanHP; drawCalc(); return true; }
+  if (tg.closest('[data-planhp]')) { c.noPlanHP = !c.noPlanHP; if (!c.noPlanHP) c.hpOv = null; drawCalc(); return true; }
   const fu = tg.closest('[data-full]');
   if (fu) {
     if (c.at) { const E = calcEdit(t, c, fu.dataset.full); E.o.hp = fu.dataset.full === 'me' ? L.mkMon(meInput(calcMe(), null, {curHP: undefined})).maxHP() : L.mkMon(foeInput(t.m[c.j])).maxHP(); E.save(); drawCalc(); return true; }
     c.noPlanHP = true;
+    if (((st.plans[t.n] || {}).steps || []).some(q => q.kind)) { c.hpOv = c.hpOv || {me: {}, foe: {}}; if (fu.dataset.full === 'me') c.hpOv.me[calcMe().k] = L.mkMon(meInput(calcMe(), null, {curHP: undefined})).maxHP(); else c.hpOv.foe[c.j] = L.mkMon(foeInput(t.m[c.j])).maxHP(); drawCalc(); return true; }
     if (fu.dataset.full === 'me') { const y = calcMe(); sideState(t, 'me', y.k).hp = L.mkMon(meInput(y, null, {curHP: undefined})).maxHP(); }
     else delete sideState(t, 'foe', c.j).hp;
     touchState(); drawCalc(); return true;
@@ -2411,16 +2360,18 @@ const fmtB = b => Object.entries(b || {}).filter(([, v]) => v).map(([k, v]) => `
 function addB(a, b) { const r = Object.assign({}, a || {}); for (const [k, v] of Object.entries(b || {})) r[k] = Math.max(-6, Math.min(6, (r[k] || 0) + v)); return r; }
 // ---- plan simulation: plays the steps in order, worst case for you (your min rolls, their max rolls),
 // carrying HP, boosts (with where each came from), status, weather, screens, berries and abilities from step to step.
-const SELF_FX = {'Superpower': {atk: -1, def: -1}, 'Overheat': {spa: -2}, 'Psycho Boost': {spa: -2}, 'Draco Meteor': {spa: -2}};
+// EK's effects, not vanilla's (moves.txt): Superpower, Overheat, Psycho Boost and Draco Meteor are recoil moves with no stat drop. t_sim checks these.
+const SELF_FX = {};
 const STAT_MV = {'Swords Dance': {atk: 2}, 'Dragon Dance': {atk: 1, spe: 1}, 'Bulk Up': {atk: 1, def: 1}, 'Howl': {atk: 1}, 'Meditate': {atk: 1}, 'Sharpen': {atk: 1},
   'Curse': {atk: 1, def: 1, spe: -1}, 'Belly Drum': {atk: 6}, 'Growth': {spa: 1}, 'Calm Mind': {spa: 1, spd: 1}, 'Tail Glow': {spa: 2}, 'Agility': {spe: 2},
   'Amnesia': {spd: 2}, 'Iron Defense': {def: 2}, 'Acid Armor': {def: 2}, 'Barrier': {def: 2}, 'Cosmic Power': {def: 1, spd: 1}, 'Defense Curl': {def: 1},
-  'Harden': {def: 1}, 'Withdraw': {def: 1}, 'Double Team': {}, 'Minimize': {}};
+  'Stockpile': {def: 1, spd: 1}, 'Harden': {def: 1}, 'Withdraw': {def: 1}, 'Double Team': {}, 'Minimize': {}};
 const ST_MV = {'Thunder Wave': 'par', 'Stun Spore': 'par', 'Glare': 'par', 'Will-O-Wisp': 'brn', 'Toxic': 'tox', 'Poison Powder': 'psn', 'Poison Gas': 'psn',
-  'Hypnosis': 'slp', 'Sleep Powder': 'slp', 'Spore': 'slp', 'Sing': 'slp', 'Lovely Kiss': 'slp', 'Grass Whistle': 'slp'};
+  'Hypnosis': 'slp', 'Sleep Powder': 'slp', 'Spore': 'slp', 'Yawn': 'slp', 'Sing': 'slp', 'Lovely Kiss': 'slp', 'Grass Whistle': 'slp'};
 const W_MV = {'Rain Dance': 'Rain', 'Sunny Day': 'Sun', 'Sandstorm': 'Sand', 'Hail': 'Hail'}, W_AB = {'Drizzle': 'Rain', 'Drought': 'Sun', 'Sand Stream': 'Sand'};
-const HEAL_MV = {'Recover': 0.5, 'Softboiled': 0.5, 'Milk Drink': 0.5, 'Slack Off': 0.5, 'Synthesis': 'w', 'Morning Sun': 'w', 'Moonlight': 'w'};
-const RECOIL = {'Double-Edge': 1 / 3, 'Take Down': 0.25, 'Submission': 0.25, 'Head Smash': 0.5, 'Wild Charge': 0.25, 'Struggle': 0.25};
+const HEAL_MV = {'Recover': 0.5, 'Softboiled': 0.5, 'Soft-Boiled': 0.5, 'Milk Drink': 0.5, 'Slack Off': 0.5, 'Synthesis': 0.5, 'Morning Sun': 0.5, 'Moonlight': 0.5, 'Swallow': 0.5};
+const RECOIL = {'Double-Edge': 1 / 3, 'Volt Tackle': 1 / 3, 'Head Smash': 1 / 3, 'Wild Charge': 1 / 3, 'Superpower': 1 / 3, 'Overheat': 1 / 3, 'Sky Attack': 1 / 3, 'Draco Meteor': 1 / 3, 'Egg Bomb': 1 / 3,
+  'Psycho Boost': 0.25, 'Water Spout': 0.25, 'Take Down': 0.25, 'Submission': 0.25, 'Struggle': 0.25};
 const DRAIN = ['Giga Drain', 'Mega Drain', 'Absorb', 'Leech Life', 'Dream Eater'];
 const CURE_B = {'Lum Berry': 'all', 'Cheri Berry': 'par', 'Chesto Berry': 'slp', 'Pecha Berry': 'psn', 'Rawst Berry': 'brn', 'Aspear Berry': 'frz'};
 const PINCH_B = {'Liechi Berry': 'atk', 'Ganlon Berry': 'def', 'Salac Berry': 'spe', 'Petaya Berry': 'spa', 'Apicot Berry': 'spd'};
@@ -2445,6 +2396,7 @@ function simPlan(t, steps) {
   // live state: boosts with their sources, status, items used, field
   const B = {me: {}, foe: {}}, S = {me: {}, foe: {}}, used = {me: {}, foe: {}}, tox = {me: {}, foe: {}}, slp = {me: {}, foe: {}};
   const F = {weather: f0.weather || '', wt: f0.weather ? 99 : 0, myRef: 0, myLS: 0, foeRef: 0, foeLS: 0};
+  const acted = {me: -1, foe: -1};   // the turn each side last moved in
   const bOf = (side, id) => B[side][id] || (B[side][id] = {b: {}, src: {}});
   const boost = (side, id, d, why, ab, out) => {
     const o = bOf(side, id); let any = false;
@@ -2467,8 +2419,13 @@ function simPlan(t, steps) {
     if (S[side][id] || stImmune(st, types, ab)) return false;
     const cb = !used[side][id] && CURE_B[item];
     if (cb && (cb === 'all' || cb === st || (cb === 'psn' && st === 'tox'))) { used[side][id] = item; (out.fx = out.fx || []).push({side, kind: 'berry', txt: `${item} cures it`, why}); return false; }
-    S[side][id] = st; if (st === 'tox') tox[side][id] = 1; if (st === 'slp') slp[side][id] = side === 'me' ? 4 : 1;
+    S[side][id] = st; if (st === 'tox') tox[side][id] = 1; if (st === 'slp') slp[side][id] = (side === 'me' ? 4 : 1) + (acted[side] === turn ? 1 : 0);
     (out.fx = out.fx || []).push({side, kind: 'status', txt: `${side === 'me' ? 'You are' : 'They are'} ${ST_NAME[st]}`, why}); return true;
+  };
+  // Rest: asleep for the next 2 turns (counted down at each end of turn, this one included); a Lum/Chesto Berry wakes it at once
+  const restSleep = (side, id, item, out) => {
+    if (!used[side][id] && (CURE_B[item] === 'all' || CURE_B[item] === 'slp')) { used[side][id] = item; S[side][id] = ''; (out.fx = out.fx || []).push({side, kind: 'berry', txt: `${item} wakes it up`}); return; }
+    S[side][id] = 'slp'; slp[side][id] = 3;
   };
   // HP berries at half, pinch berries at a quarter; per end of the HP range
   const berries = (side, id, h, mx, item, name, out) => {
@@ -2487,14 +2444,16 @@ function simPlan(t, steps) {
     gone.add(j);
     const all = alive(), ks = [...(part[j] || [])].filter(k => !(myHP[k] && myHP[k][1] <= 0));
     if (!ks.length) return;
-    const each = Math.floor(t.m[j].x / ks.length), E = window.EKSav;
-    out.xp = {each, n: ks.length, sure: out.hf1[1] <= 0, ups: []};
-    for (const k of ks) {
+    // Gen 3: with an Exp Share held in the party, the mons that fought split half and the holders split the other half
+    const hold = all.filter(y => y.party && /Exp\.? ?Share/i.test(y.m.item || '') && !(myHP[y.k] && myHP[y.k][1] <= 0)).map(y => y.k);
+    const X = t.m[j].x, each = Math.max(1, Math.floor((hold.length ? X / 2 : X) / ks.length)), shr = hold.length ? Math.max(1, Math.floor(X / 2 / hold.length)) : 0, E = window.EKSav;
+    out.xp = {each, n: ks.length, share: shr, nShare: hold.length, sure: out.hf1[1] <= 0, ups: []};
+    for (const k of [...new Set(ks.concat(hold))]) {
       const y = all.find(z => z.k === k); if (!y) continue;
       const g = growthOf(y), lv0 = lvAt(y);
       if (!g) { out.xp.ups.push({name: label(y.m), unk: true}); continue; }
       const L2 = lvS[k] || (lvS[k] = {lv: lv0, exp: E.expFor(lv0 + 1, g) - 1});
-      const gain = Math.floor(each * (/Lucky Egg/i.test(y.m.item || '') ? 1.5 : 1));
+      const gain = Math.floor(((ks.includes(k) ? each : 0) + (hold.includes(k) ? shr : 0)) * (/Lucky Egg/i.test(y.m.item || '') ? 1.5 : 1));
       L2.exp += gain; const from = L2.lv;
       while (L2.lv < 100 && L2.exp >= E.expFor(L2.lv + 1, g)) L2.lv++;
       const u = {k, name: label(y.m), from, to: L2.lv, gain, left: L2.lv < 100 ? E.expFor(L2.lv + 1, g) - L2.exp : 0};
@@ -2527,6 +2486,8 @@ function simPlan(t, steps) {
     if (SELF_FX[n] && dealt > 0) boost(side, me ? x.k : j, SELF_FX[n], `${who}'s ${n}`, '', out);
     const d = dropOf(z.name); if (d && (z.status || dealt > 0)) boost(tSide, tId, d, `${who}'s ${shortMv(z.name)}${tag}`, tAb, out);
     if (ST_MV[n] && !(n === 'Thunder Wave' && tTy.includes('Ground'))) setSt(tSide, tId, ST_MV[n], `${who}'s ${n}${tag}`, tTy, tAb, tIt, out);
+    if (!me && HEAL_MV[n] && foeHP[j]) { const mx = foeMax(j), v = Math.floor(mx * HEAL_MV[n]); foeHP[j] = foeHP[j].map(q => q > 0 ? Math.min(mx, q + v) : q); (out.fx = out.fx || []).push({side, kind: 'heal', txt: `${who}'s ${n} +${v} HP${tag}`}); }
+    if (!me && n === 'Rest' && foeHP[j] && foeHP[j][1] > 0) { const mx = foeMax(j); foeHP[j] = [mx, mx]; (out.fx = out.fx || []).push({side, kind: 'heal', txt: `${who}'s Rest: full HP, asleep 2 turns${tag}`}); restSleep('foe', j, t.m[j].i || '', out); }
     if (W_MV[n]) { F.weather = W_MV[n]; F.wt = 5; (out.fx = out.fx || []).push({side: 'field', kind: 'weather', txt: `${W_MV[n] === 'Sand' ? 'Sandstorm' : W_MV[n]} for 5 turns`, why: `${who}'s ${n}`}); }
     if (n === 'Reflect' || n === 'Light Screen') { const k = (me ? 'my' : 'foe') + (n === 'Reflect' ? 'Ref' : 'LS'); F[k] = 5; (out.fx = out.fx || []).push({side: 'field', kind: 'screen', txt: `${me ? 'Your' : 'Their'} ${n} for 5 turns`}); }
     if (n === 'Brick Break' && dealt > 0) { const a = me ? 'foe' : 'my'; if (F[a + 'Ref'] || F[a + 'LS']) { F[a + 'Ref'] = 0; F[a + 'LS'] = 0; (out.fx = out.fx || []).push({side: 'field', kind: 'screen', txt: 'Brick Break breaks the screens'}); } }
@@ -2546,37 +2507,107 @@ function simPlan(t, steps) {
       const st2 = S[side][id];
       if (st2 === 'brn') chip(1 / 8, 'burn'); if (st2 === 'psn') chip(1 / 8, 'poison');
       if (st2 === 'tox') { chip((tox[side][id] || 1) / 16, 'toxic'); tox[side][id] = (tox[side][id] || 1) + 1; }
-      if (st2 === 'slp' && --slp[side][id] <= 0) { delete S[side][id]; (out.eot = out.eot || []).push({side, txt: `${name} wakes up${side === 'foe' ? ' (worst case)' : ''}`}); }
+      if (st2 === 'slp' && --slp[side][id] <= 0) { S[side][id] = ''; (out.eot = out.eot || []).push({side, txt: `${name} wakes up${side === 'foe' ? ' (worst case)' : ''}`}); }
       if (ab === 'Speed Boost') boost(side, id, {spe: 1}, `${name}'s Speed Boost`, '', out);
       set(berries(side, id, h, mx, item, name, out));
     }
     if (F.wt > 0 && F.wt < 99 && --F.wt === 0) { (out.eot = out.eot || []).push({side: 'field', txt: `${F.weather === 'Sand' ? 'Sandstorm' : F.weather} ends`}); F.weather = f0.weather || ''; }
     for (const k of ['myRef', 'myLS', 'foeRef', 'foeLS']) if (F[k] > 0 && --F[k] === 0) (out.eot = out.eot || []).push({side: 'field', txt: `${k.startsWith('my') ? 'Your' : 'Their'} ${k.endsWith('Ref') ? 'Reflect' : 'Light Screen'} ends`});
   };
+  // a foe step is that turn's foe move for ONE move step next to it: the one before it, or the one after it when it was added at a stage
+  const pairOf = {};
+  steps.forEach((s, i) => {
+    if (s.kind !== 'foe') return;
+    const k = (stepMon(s) || {}).k;
+    for (const q of s.pair === 'next' ? [i + 1, i - 1] : [i - 1, i + 1]) {
+      const o = steps[q];
+      if (o && o.kind === 'move' && o.foe === s.foe && (stepMon(o) || {}).k === k && pairOf[q] == null) { pairOf[q] = i; pairOf[i] = q; break; }
+    }
+  });
+  // status set in the calc before the plan (or on the mon in your save) carries into the plan; boosts set there stay a live layer on top
+  const seeded = {me: new Set(), foe: new Set()};
+  const seed = (side, id, o) => {
+    if (seeded[side].has(id)) return; seeded[side].add(id);
+    if (o.status && S[side][id] == null) { S[side][id] = o.status; if (o.status === 'tox') tox[side][id] = 1; if (o.status === 'slp') slp[side][id] = side === 'me' ? 4 : 1; }
+  };
+  const applyOv = (s, x, j) => {
+    if (!s.ov) return;
+    const a = s.ov.me || {}, b2 = s.ov.foe || {}, fo = s.ov.field || null;
+    if (a.hp != null) myHP[x.k] = [a.hp, a.hp]; if (b2.hp != null) foeHP[j] = [b2.hp, b2.hp];
+    if (a.b) B.me[x.k] = {b: Object.assign({}, a.b), src: Object.fromEntries(Object.entries(a.b).map(([k, v]) => [k, [`set to ${v > 0 ? '+' : ''}${v} in the calc at this step`]]))};
+    if (b2.b) B.foe[j] = {b: Object.assign({}, b2.b), src: Object.fromEntries(Object.entries(b2.b).map(([k, v]) => [k, [`set to ${v > 0 ? '+' : ''}${v} in the calc at this step`]]))};
+    if (a.st != null) S.me[x.k] = a.st || ''; if (b2.st != null) S.foe[j] = b2.st || '';
+    if (fo) { if (fo.weather != null) { F.weather = fo.weather; F.wt = fo.weather ? 5 : 0; } for (const k of ['myRef', 'myLS', 'foeRef', 'foeLS']) if (fo[k] != null) F[k] = fo[k] ? 5 : 0; }
+  };
+  const BOOM = n => /^(Explosion|Self-Destruct|Selfdestruct)$/.test(n);
+  // their worst damaging pick; an Explosion they might use counts once (if they used it, they'd be gone)
+  const boomed = {};
+  const worstOf = (picks, j) => { const d = picks.filter(p => !p.z.status && !p.z.err && !(boomed[j] && BOOM(L.fixMove(p.z.name)))).sort((a, b) => b.z.hi - a.z.hi)[0];
+    if (d && picks.length > 1 && BOOM(L.fixMove(d.z.name))) boomed[j] = true; return d; };
+  // [least, most] HP the target really lost, from the HP it had before the hit
+  const lost = (h, z) => [Math.max(0, Math.min(z.lo, h[0])), Math.max(0, Math.min(z.hi, h[1]))];
+  // gain lo to the low end, hi to the high end (worst case for you on your side; for them the high end is the worst case for you)
+  const healR = (h, lo, hi, mx) => [h[0] > 0 ? Math.min(mx, h[0] + lo) : h[0], h[1] > 0 ? Math.min(mx, h[1] + hi) : h[1]];
+  // what a hit does besides the damage: drain (Liquid Ooze turns it round), recoil (not with Rock Head), Volt/Water Absorb.
+  // side = who attacked; h0 = target HP before the hit; sure = the move really used (not a worst-case guess)
+  const afterHit = (side, z, x, j, h0, out, sure, mxMe, mxFoe) => {
+    if (!z || z.err || z.status) return;
+    const me = side === 'me', n = L.fixMove(z.name), tSide = me ? 'foe' : 'me';
+    const uAb = me ? meInput(x, t).ability : t.m[j].a, tAb = me ? t.m[j].a : meInput(x, t).ability;
+    const uName = me ? label(x.m) : t.m[j].s, tName = me ? t.m[j].s : label(x.m), mxU = me ? mxMe : mxFoe, mxT = me ? mxFoe : mxMe;
+    const get = sd => sd === 'me' ? myHP[x.k] : foeHP[j], put = (sd, v) => { if (sd === 'me') myHP[x.k] = v; else foeHP[j] = v; };
+    if ((tAb === 'Volt Absorb' && z.type === 'Electric') || (tAb === 'Water Absorb' && z.type === 'Water')) {
+      const h = get(tSide); if (sure && h && h[1] > 0 && h[0] < mxT) { const v = Math.max(1, Math.floor(mxT / 4)); put(tSide, healR(h, v, v, mxT)); out.fx.push({side: tSide, kind: 'heal', txt: `${tName}'s ${tAb}: no damage, +${v} HP`}); }
+      return;
+    }
+    if (!(z.hi > 0) || !h0) return;
+    const d = lost(h0, z), u = get(side); if (!u || d[1] <= 0) return;
+    if (DRAIN.includes(n)) {
+      const lo = d[0] > 0 ? Math.max(1, Math.floor(d[0] / 2)) : 0, hi = Math.max(1, Math.floor(d[1] / 2));
+      if (tAb === 'Liquid Ooze') { if (me || sure) { put(side, [Math.max(0, u[0] - hi), Math.max(0, u[1] - lo)]); out.fx.push({side, kind: 'recoil', txt: `${tName}'s Liquid Ooze: ${uName} −${lo === hi ? hi : lo + '–' + hi}`}); } }
+      else { const nv = healR(u, lo, hi, mxU); put(side, nv); if (nv[0] !== u[0] || nv[1] !== u[1]) out.fx.push({side, kind: 'heal', txt: `${me ? '' : uName + ' '}drains +${lo === hi ? hi : lo + '–' + hi}${me ? '' : ' (worst case)'}`}); }
+    }
+    if (RECOIL[n] && uAb !== 'Rock Head' && (me || sure)) {
+      const lo = d[0] > 0 ? Math.max(1, Math.floor(d[0] * RECOIL[n])) : 0, hi = Math.max(1, Math.floor(d[1] * RECOIL[n]));
+      put(side, [Math.max(0, u[0] - hi), Math.max(0, u[1] - lo)]); out.fx.push({side, kind: 'recoil', txt: `${me ? '' : uName + ' '}recoil −${lo === hi ? hi : lo + '–' + hi}`});
+    }
+  };
+  const pend = {};
+  // one step's end state (fields already set by a paired turn are kept)
+  const finish = (out, x, j, hx, hf) => {
+    const dn = out.fx.find(e => e.kind === 'boost' && e.side === 'me' && /−/.test(e.txt)); if (dn) out.newDrop = {b: {}, mv: dn.why || '', sure: !/likely/.test(dn.why || ''), txt: dn.txt};
+    // Secret Power's 30% effect (on Route 113's ash it cuts your accuracy, so your next moves can miss)
+    const spz = out.foeMv && out.foeMv.sp ? out.foeMv : (out.picks || []).map(p => p.z).find(z => z && z.sp);
+    if (spz && !out.foeDown && !out.meDown && !out.noReply) out.fx.push({side: 'me', kind: 'warn', txt: `30% risk: ${{acc: 'your accuracy −1, your moves start to miss', par: 'you get paralysed', fl: 'you flinch'}[spz.sp.k]}`, why: `${t.m[j].s}'s Secret Power`});
+    out.berries = out.fx.filter(e => e.kind === 'berry').map(e => e.txt).concat((out.eot || []).filter(e => /Berry/.test(e.txt)).map(e => e.txt));
+    if (!out.berries.length) delete out.berries;
+    if (!out.hf1) { out.hf1 = foeHP[j] || hf; award(out, j); }
+    if (!out.hx1) out.hx1 = myHP[x.k] || hx;
+    if (!out.meB1) { out.meB1 = snapB('me', x.k); out.foeB1 = snapB('foe', j); out.myS1 = S.me[x.k]; out.foeS1 = S.foe[j]; out.field1 = Object.assign({}, F); }
+    // KO risk: your mon can go down on this step (worst case)
+    if (out.hx0 && out.hx1 && out.hx0[0] > 0 && out.hx1[0] <= 0) out.myRisk = true;
+  };
   const res = steps.map((s, si) => {
+    if (pend[si]) { const o = pend[si]; delete pend[si]; return o; }
     const x = s.me || s.mk ? stepMon(s) : null, j = s.foe != null && t.m[s.foe] ? s.foe : null;
     if (!x || j == null) return null;
     const out = {x, m: t.m[j], cap, fx: [], eot: []};
     // who's coming in: their mon on first sight (or after the last one fainted), yours on a switch or the lead
     const newFoe = !seen.has(j); if (newFoe) { seen.add(j); if (prev && prev.j !== j) delete B.foe[prev.j]; }
     const meIn = !prev || prev.x.k !== x.k;
+    const prevUp = prev && prev.x.k !== x.k && (myHP[prev.x.k] || [1, 1])[1] > 0;
     if (newFoe) {
-      const ph = prev && (myHP[prev.x.k] || [1, 1]);
-      enterFoe(j, prev && prev.x.k !== x.k && ph[1] > 0 && s.kind === 'switch' ? prev.x : x, out);
+      enterFoe(j, prevUp && s.kind ? prev.x : x, out);
+      // the mon on the field when it comes in has faced it: it shares the exp
+      if (prev && (myHP[prev.x.k] || [1, 1])[1] > 0) meet(prev.x, j);
     }
+    seed('me', x.k, meInput(x, t)); seed('foe', j, foeInput(t.m[j], t, j));
     if (meIn && prev && prev.x.k !== x.k) { delete B.me[prev.x.k]; }
     // your mon's entry (lead, switch-in or replacement): Intimidate etc. land before anything hits this turn
     if (meIn) enterMe(x, j, out);
     if (!s.kind) { prev = {x, j}; meet(x, j); return null; }
-    if (s.ov) {
-      const a = s.ov.me || {}, b2 = s.ov.foe || {}, fo = s.ov.field || null;
-      if (a.hp != null) myHP[x.k] = [a.hp, a.hp]; if (b2.hp != null) foeHP[j] = [b2.hp, b2.hp];
-      if (a.b) B.me[x.k] = {b: Object.assign({}, a.b), src: Object.fromEntries(Object.entries(a.b).map(([k, v]) => [k, [`set to ${v > 0 ? '+' : ''}${v} in the calc at this step`]]))};
-      if (b2.b) B.foe[j] = {b: Object.assign({}, b2.b), src: Object.fromEntries(Object.entries(b2.b).map(([k, v]) => [k, [`set to ${v > 0 ? '+' : ''}${v} in the calc at this step`]]))};
-      if (a.st != null) { if (a.st) S.me[x.k] = a.st; else delete S.me[x.k]; } if (b2.st != null) { if (b2.st) S.foe[j] = b2.st; else delete S.foe[j]; }
-      if (fo) { if (fo.weather != null) { F.weather = fo.weather; F.wt = fo.weather ? 5 : 0; } for (const k of ['myRef', 'myLS', 'foeRef', 'foeLS']) if (fo[k] != null) F[k] = fo[k] ? 5 : 0; }
-    }
-    const hx = myHP[x.k] || startMe(x), hf = foeHP[j] || startFoe(j);
+    applyOv(s, x, j);
+    let hx = myHP[x.k] || startMe(x), hf = foeHP[j] || startFoe(j);
     Object.assign(out, {hx0: hx, hf0: hf, foeDown: hf[1] <= 0, meDown: hx[1] <= 0, lv: lvAt(x), gone0: {me: used.me[x.k] || '', foe: used.foe[j] || ''},
       meB0: snapB('me', x.k), foeB0: snapB('foe', j), myS0: S.me[x.k], foeS0: S.foe[j], field0: Object.assign({}, F), ov: s.ov || null, turn: turn + 1});
     // older names the calc and popups read
@@ -2586,14 +2617,76 @@ function simPlan(t, steps) {
     let r; try { r = runAt(x, hx, j, hf); } catch (e) { return null; }
     out.r = r; const tgt = aiTarget(x, t), mxMe = r.me.maxHP(), mxFoe = r.foe.maxHP();
     const myIt = () => used.me[x.k] ? '' : meInput(x, t).item || '', foeIt = () => used.foe[j] ? '' : t.m[j].i || '';
-    const hitMe = z => { if (z && !z.status && !z.err && z.hi > 0) { myHP[x.k] = sub(myHP[x.k] || hx, z.lo, z.hi); myHP[x.k] = berries('me', x.k, myHP[x.k], mxMe, myIt(), label(x.m), out); } };
-    const hitFoe = z => { if (z && !z.status && !z.err && z.hi > 0) { foeHP[j] = sub(foeHP[j] || hf, z.lo, z.hi); foeHP[j] = berries('foe', j, foeHP[j], mxFoe, foeIt(), t.m[j].s, out); } };
+    const hitMe = (z, o) => { if (z && !z.status && !z.err && z.hi > 0) { myHP[x.k] = sub(myHP[x.k] || hx, z.lo, z.hi); myHP[x.k] = berries('me', x.k, myHP[x.k], mxMe, myIt(), label(x.m), o); } };
+    const hitFoe = (z, o) => { if (z && !z.status && !z.err && z.hi > 0) { foeHP[j] = sub(foeHP[j] || hf, z.lo, z.hi); foeHP[j] = berries('foe', j, foeHP[j], mxFoe, foeIt(), t.m[j].s, o); } };
     myHP[x.k] = hx; foeHP[j] = hf;
+    // the AI's picks against the mon on the field (the one leaving, on a switch): the worst damaging one lands on the mon coming in
+    const switchHit = (o, from) => {
+      const ph = myHP[from.k] || startMe(from); let pr; try { pr = runAt(from, ph, j, foeHP[j]); } catch (e) { pr = null; }
+      const pp = pr ? L.aiPicks(pr.theirs, aiTarget(from, t), t.ai) : [];
+      const picks = pp.map(p => ({why: p.why, p: p.p, z: r.theirs.find(z => z.name === p.z.name), zOut: p.z})).filter(p => p.z);
+      const worst = worstOf(picks, j);
+      if (worst) foeHit(worst.z, o, picks.length === 1);
+      if (!worst && picks.length === 1) moveFx('foe', picks[0].z, x, j, 0, o, true);
+      else if (worst && picks.length === 2) moveFx('foe', worst.z, x, j, worst.z.hi, o, false);
+      return {picks, worst, vsMaybeDown: ph[0] <= 0};
+    };
+    // their move as it lands on your mon (sure = the move they really use, not a worst-case guess)
+    const foeHit = (z, o, sure) => {
+      if (!z) return; acted.foe = turn; const h0 = myHP[x.k]; hitMe(z, o); if (sure) moveFx('foe', z, x, j, z.hi, o, true);
+      afterHit('foe', z, x, j, h0, o, sure, mxMe, mxFoe);
+      const n = L.fixMove(z.name); if (sure && BOOM(n)) { foeHP[j] = [0, 0]; o.fx.push({side: 'foe', kind: 'ko', txt: `${t.m[j].s} faints (${n})`}); }
+    };
+    // your move
+    const myMove = (mine, o) => {
+      if (!mine || S.me[x.k] === 'slp') return;
+      acted.me = turn;
+      const n = L.fixMove(mine.name), dmg = !mine.status && !mine.err, h0 = foeHP[j];
+      if (dmg) hitFoe(mine, o);
+      moveFx('me', mine, x, j, dmg ? mine.lo : 0, o, true);
+      const hl = HEAL_MV[n]; if (hl) { const v = Math.floor(mxMe * hl); myHP[x.k] = myHP[x.k].map(q => q > 0 ? Math.min(mxMe, q + v) : q); o.fx.push({side: 'me', kind: 'heal', txt: `${n} +${v} HP`}); }
+      if (n === 'Rest') { myHP[x.k] = [mxMe, mxMe]; o.fx.push({side: 'me', kind: 'heal', txt: 'Rest: full HP, asleep 2 turns'}); restSleep('me', x.k, meInput(x, t).item || '', o); }
+      afterHit('me', mine, x, j, h0, o, true, mxMe, mxFoe);
+      if (BOOM(n)) { myHP[x.k] = [0, 0]; o.fx.push({side: 'me', kind: 'ko', txt: `${label(x.m)} faints (${n})`}); }
+    };
+    // no switch step, but your last mon is still up: switching still costs the turn and the mon coming in takes the hit
+    if (s.kind !== 'switch' && prevUp) {
+      const sh = switchHit(out, prev.x);
+      out.implied = {txt: `No switch step: ${label(x.m)} comes in on ${label(prev.x.m)}${sh.worst ? ` and takes ${t.m[j].s}'s ${sh.worst.z.name}` : ''}. Counted here.`, z: sh.worst ? sh.worst.z : null};
+      endTurn(x, j, out);
+      hx = myHP[x.k]; hf = foeHP[j];
+      if (hx[1] <= 0 || hf[1] <= 0) { out.meDown = hx[1] <= 0; out.foeDown = hf[1] <= 0; finish(out, x, j, hx, hf); prev = {x, j}; return out; }
+      try { r = runAt(x, hx, j, hf); } catch (e) { return null; } out.r = r;
+    }
     const foeAsleep = S.foe[j] === 'slp', meAsleep = S.me[x.k] === 'slp';
-    if (s.kind === 'foe') {
-      const z = r.theirs.find(q => q.name === s.mv || L.fixMove(q.name) === L.fixMove(s.mv)); out.foeMv = z;
-      if (foeAsleep) out.asleep = 'foe'; else { hitMe(z); moveFx('foe', z, x, j, z && z.hi, out, true); }
-      if (!out.paired) { const pair = [steps[si - 1], steps[si + 1]].some(q => q && q.kind === 'move' && q.foe === s.foe); if (!pair) endTurn(x, j, out); }
+    if (pairOf[si] != null) {
+      // a paired turn (your move + their move): whoever is faster goes first (priority first; a speed tie counts as them first)
+      const p = pairOf[si], sP = steps[p], sM = s.kind === 'move' ? s : sP, sX = s.kind === 'foe' ? s : sP;
+      const oP = {x, m: t.m[j], cap, fx: [], eot: [], paired: true, r};
+      const outM = s.kind === 'move' ? out : oP, outX = s.kind === 'foe' ? out : oP; out.paired = true;
+      const mine = r.mine.find(z => L.sameMove(z.name, sM.mv)), z = r.theirs.find(q => L.sameMove(q.name, sX.mv));
+      Object.assign(outM, {mine, manual: true, picks: []}); outX.foeMv = z;
+      const myPr = mine ? mine.prio || 0 : 0, thPr = z ? z.prio || 0 : 0, first = r.sMe > r.sFoe ? 'me' : r.sMe < r.sFoe ? 'them' : 'tie';
+      const meFirst = myPr > thPr || (myPr === thPr && first === 'me');
+      Object.assign(outM, {first, meFirst, prioThem: thPr > myPr}); outX.meFirst = meFirst;
+      if (meAsleep) outM.meAsleep = true; if (foeAsleep) outX.asleep = 'foe';
+      const snap0 = o => Object.assign(o, {hx0: myHP[x.k], hf0: foeHP[j], lv: lvAt(x), gone0: {me: used.me[x.k] || '', foe: used.foe[j] || ''}, meB0: snapB('me', x.k), foeB0: snapB('foe', j),
+        myS0: S.me[x.k], foeS0: S.foe[j], field0: Object.assign({}, F), turn: turn + 1, foeDown: foeHP[j][1] <= 0, meDown: myHP[x.k][1] <= 0});
+      const snap1 = o => { o.hf1 = foeHP[j]; award(o, j); o.hx1 = myHP[x.k]; o.meB1 = snapB('me', x.k); o.foeB1 = snapB('foe', j); o.myS1 = S.me[x.k]; o.foeS1 = S.foe[j]; o.field1 = Object.assign({}, F); };
+      const order = meFirst ? [['me', outM, sM], ['foe', outX, sX]] : [['foe', outX, sX], ['me', outM, sM]];
+      order.forEach(([who, o, so], n) => {
+        if (n === 1 || o !== out) { if (so !== s) applyOv(so, x, j); snap0(o); o.ov = so.ov || null; }
+        if (who === 'foe') { if (foeHP[j][1] <= 0) o.foeDown = true; else if (myHP[x.k][1] <= 0) o.meDown = true; else if (!foeAsleep) foeHit(z, o, true); }
+        else { if (myHP[x.k][1] <= 0) o.meDown = true; else if (foeHP[j][1] <= 0) o.foeDown = true; else myMove(mine, o); }
+        if (n === 1) { if (myHP[x.k][1] > 0 && foeHP[j][1] > 0) endTurn(x, j, o); else turn++; }
+        snap1(o);
+      });
+      if (hx[0] > 0 && myHP[x.k][0] <= 0) outM.myRisk = true;
+      finish(oP, x, j, hx, hf); pend[p] = oP;
+    } else if (s.kind === 'foe') {
+      const z = r.theirs.find(q => L.sameMove(q.name, s.mv)); out.foeMv = z;
+      if (foeAsleep) out.asleep = 'foe'; else foeHit(z, out, true);
+      endTurn(x, j, out);
     } else if (s.kind === 'switch') {
       const ph = prev ? (myHP[prev.x.k] || startMe(prev.x)) : null;
       // free only when your last mon went down (or Shift mode after their KO); otherwise the incoming mon takes the hit the AI aimed at the one leaving
@@ -2601,20 +2694,15 @@ function simPlan(t, steps) {
       const foeJustDown = prev && prev.j !== j && foeHP[prev.j] && foeHP[prev.j][1] <= 0;
       out.free = !prev || ph[1] <= 0 || (shift && foeJustDown);
       if (!out.free && prev.x.k !== x.k) {
-        let pr; try { pr = runAt(prev.x, ph, j, hf); } catch (e) { pr = null; }
-        const pp = pr ? L.aiPicks(pr.theirs, aiTarget(prev.x, t), t.ai) : [];
-        out.vs = prev.x; out.vsMaybeDown = ph[0] <= 0;
-        out.picks = foeAsleep ? [] : pp.map(p => ({why: p.why, p: p.p, z: r.theirs.find(z => z.name === p.z.name), zOut: p.z})).filter(p => p.z);
-        if (foeAsleep) out.asleep = 'foe';
+        out.vs = prev.x;
+        if (foeAsleep) { out.asleep = 'foe'; out.picks = []; }
+        else { const sh = switchHit(out, prev.x); out.picks = sh.picks; out.vsMaybeDown = sh.vsMaybeDown; if (sh.worst) out.took = sh.worst.z; }
       } else out.picks = [];
-      const worst = out.picks.filter(p => !p.z.status && !p.z.err).sort((a, b) => b.z.hi - a.z.hi)[0];
-      if (worst) { hitMe(worst.z); out.took = worst.z; }
-      if (out.picks.length === 1 || (out.picks.length === 2 && worst)) moveFx('foe', out.picks.length === 1 ? out.picks[0].z : worst.z, x, j, worst ? worst.z.hi : 0, out, out.picks.length === 1);
       endTurn(x, j, out);
     } else {
-      const mine = r.mine.find(z => z.name === s.mv || L.fixMove(z.name) === L.fixMove(s.mv));
-      out.manual = [steps[si - 1], steps[si + 1]].some(q => q && q.kind === 'foe' && q.foe === s.foe);
-      out.mine = mine; out.picks = out.manual || foeAsleep ? [] : L.aiPicks(r.theirs, tgt, t.ai); if (foeAsleep) out.asleep = 'foe';
+      const mine = r.mine.find(z => L.sameMove(z.name, s.mv));
+      out.manual = false;
+      out.mine = mine; out.picks = foeAsleep ? [] : L.aiPicks(r.theirs, tgt, t.ai); if (foeAsleep) out.asleep = 'foe';
       if (meAsleep) out.meAsleep = true;
       const dmg = mine && !mine.status && !mine.err && !meAsleep;
       out.first = r.sMe > r.sFoe ? 'me' : r.sMe < r.sFoe ? 'them' : 'tie';
@@ -2624,29 +2712,22 @@ function simPlan(t, steps) {
       const iKO = dmg && mine.lo >= hf[1];
       const theyKO = !meFirst && out.picks.length && out.picks.every(p => p.why === 'kill' && p.p === 1 && p.z.lo >= hx[1]);
       const protect = mine && /^(Protect|Detect)$/.test(L.fixMove(mine.name));
-      const worst = out.picks.filter(p => !p.z.status && !p.z.err).sort((a, b) => b.z.hi - a.z.hi)[0];
-      const mineGo = () => { if (meAsleep) return; if (dmg) hitFoe(mine); const n = L.fixMove(mine ? mine.name : '');
-        if (mine) { moveFx('me', mine, x, j, dmg ? mine.lo : 0, out, true);
-          const hl = HEAL_MV[n]; if (hl) { const fr = hl === 'w' ? (F.weather === 'Sun' ? 2 / 3 : F.weather ? 1 / 4 : 1 / 2) : hl, v = Math.floor(mxMe * fr); myHP[x.k] = myHP[x.k].map(q => q > 0 ? Math.min(mxMe, q + v) : q); out.fx.push({side: 'me', kind: 'heal', txt: `${n} +${v} HP`}); }
-          if (n === 'Rest') { myHP[x.k] = [mxMe, mxMe]; S.me[x.k] = 'slp'; slp.me[x.k] = 2; out.fx.push({side: 'me', kind: 'heal', txt: 'Rest: full HP, asleep 2 turns'}); }
-          if (RECOIL[n] && dmg) { const v = Math.max(1, Math.floor(mine.hi * RECOIL[n])); myHP[x.k] = sub(myHP[x.k], v, v); out.fx.push({side: 'me', kind: 'recoil', txt: `recoil −${v}`}); }
-          if (DRAIN.includes(n) && dmg) { const v = Math.max(1, Math.floor(mine.lo / 2)); myHP[x.k] = myHP[x.k].map(q => q > 0 ? Math.min(mxMe, q + v) : q); out.fx.push({side: 'me', kind: 'heal', txt: `drains +${v}`}); }
-          if (/^(Explosion|Self-Destruct|Selfdestruct)$/.test(n)) { myHP[x.k] = [0, 0]; out.fx.push({side: 'me', kind: 'ko', txt: `${label(x.m)} faints (${n})`}); } } };
-      const theirsGo = () => { if (protect || !worst && !out.picks.length) return; if (worst) hitMe(worst.z); const one = out.picks.length === 1 ? out.picks[0].z : null; if (one || (out.picks.length === 2 && worst)) moveFx('foe', one || worst.z, x, j, (one || worst.z).hi, out, !!one); };
-      if (out.manual) { mineGo(); }
-      else if (meFirst && iKO) { mineGo(); foeHP[j] = [0, 0]; out.noReply = true; }
+      const worst = (meFirst && iKO) || theyKO ? null : worstOf(out.picks, j);
+      const theirsGo = () => {
+        if (protect || !worst && !out.picks.length) return;
+        const one = out.picks.length === 1 ? out.picks[0].z : null;
+        if (worst) foeHit(worst.z, out, one === worst.z);
+        acted.foe = turn; if (one && one !== (worst && worst.z)) moveFx('foe', one, x, j, 0, out, true);
+        else if (!one && out.picks.length === 2 && worst) moveFx('foe', worst.z, x, j, worst.z.hi, out, false);
+      };
+      if (meFirst && iKO) { myMove(mine, out); foeHP[j] = [0, 0]; out.noReply = true; }
       else if (theyKO) { myHP[x.k] = [0, 0]; out.noMove = true; }
-      else if (meFirst) { mineGo(); if ((foeHP[j] || hf)[1] > 0) theirsGo(); if (dmg && mine.hi >= hf[0]) out.mayKO = true; }
-      else { theirsGo(); const h2 = myHP[x.k] || hx; if (h2[1] > 0) { if (h2[0] <= 0) out.myRisk = true; mineGo(); } }
+      else if (meFirst) { myMove(mine, out); if (foeHP[j][1] > 0 && myHP[x.k][1] > 0) theirsGo(); if (dmg && mine.hi >= hf[0]) out.mayKO = true; }
+      else { theirsGo(); const h2 = myHP[x.k]; if (h2[1] > 0 && foeHP[j][1] > 0) { if (h2[0] <= 0) out.myRisk = true; myMove(mine, out); } }
       out.took = worst && !out.noReply && !out.noMove && !protect ? worst.z : null;
       if (!out.noReply && !out.noMove) endTurn(x, j, out); else turn++;
     }
-    // older field the popups read: a stat drop this step put on you
-    const dn = out.fx.find(e => e.kind === 'boost' && e.side === 'me' && /−/.test(e.txt)); if (dn) out.newDrop = {b: {}, mv: dn.why || '', sure: !/likely/.test(dn.why || ''), txt: dn.txt};
-    out.berries = out.fx.filter(e => e.kind === 'berry').map(e => e.txt).concat((out.eot || []).filter(e => /Berry/.test(e.txt)).map(e => e.txt));
-    if (!out.berries.length) delete out.berries;
-    out.hf1 = foeHP[j] || hf; award(out, j); out.hx1 = myHP[x.k] || hx;
-    out.meB1 = snapB('me', x.k); out.foeB1 = snapB('foe', j); out.myS1 = S.me[x.k]; out.foeS1 = S.foe[j]; out.field1 = Object.assign({}, F);
+    finish(out, x, j, hx, hf);
     prev = {x, j}; return out;
   });
   res.cap = cap; res.lvEnd = {}; for (const [k, v] of Object.entries(lvS)) res.lvEnd[k] = v.lv;
@@ -2666,16 +2747,26 @@ function calcStage(c) {
   let i = c.at.i;
   if (!p.steps[i] || stepSig(p.steps[i]) !== c.at.sig) { i = p.steps.findIndex(q => stepSig(q) === c.at.sig); if (i < 0) { c.at = null; return null; } c.at.i = i; }
   const s = p.steps[i]; if (!s.kind) { c.at = null; return null; }
-  const inf = simPlan(c.t, p.steps)[i]; if (!inf) { c.at = null; return null; }
+  const sim = simPlan(c.t, p.steps), inf = sim[i]; if (!inf) { c.at = null; return null; }
+  const down = new Set(); for (let q = 0; q < i; q++) if (sim[q] && sim[q].hf1 && sim[q].hf1[1] <= 0 && p.steps[q].foe != null) down.add(p.steps[q].foe);
   const kinds = p.steps.map((q, n) => q.kind ? n : -1).filter(n => n >= 0);
-  return {i, s, inf, p, n: kinds.indexOf(i) + 1, of: kinds.length, prev: kinds[kinds.indexOf(i) - 1], next: kinds[kinds.indexOf(i) + 1]};
+  return {i, s, inf, p, down, n: kinds.indexOf(i) + 1, of: kinds.length, prev: kinds[kinds.indexOf(i) - 1], next: kinds[kinds.indexOf(i) + 1]};
 }
-function enterStage(t, i) {
+// redraw with the tapped plan step held where it is on screen, so you can tap from step to step
+function keepStep(sel, draw) {
+  const at = () => { const e = $('#cplan ' + sel); return e ? e.getBoundingClientRect().top : null; };
+  const pn = $('#sheetPn'), y0 = at(), s0 = pn.scrollTop; draw(); pn.scrollTop = s0;
+  if (y0 == null) return;
+  // iPad: the plan scrolls on its own; phone: it's part of the sheet
+  for (const el of [$('#cplan'), pn]) { const y1 = at(); if (y1 != null && Math.abs(y1 - y0) > 0.5) el.scrollTop += y1 - y0; }
+}
+function enterStage(t, i, keep) {
   const p = st.plans[t.n], s = p && p.steps[i]; if (!s || !s.kind) return false;
   const y = stepMon(s); if (!y || s.foe == null) return false;
   if (!mem.calc || mem.calc.t !== t) openCalc(s.foe, y.k, t);
   const c = mem.calc; if (!c) return false;
   c.at = {i, sig: stepSig(s)}; c.k = y.k; c.j = s.foe; c.lvAt = null; c.noPlanHP = false; st.active = y.k;
+  if (keep) { keepStep(`[data-sx="${i}"]`, drawCalc); return true; }
   drawCalc(); const pn = $('#sheetPn'); if (pn) pn.scrollTop = 0; return true;
 }
 // the object a calc edit writes to: the step's own override at a stage, the live fight state otherwise
@@ -2696,11 +2787,12 @@ function planNextFoe(t, j) {
 }
 // the plan's state for a matchup: at a tapped step (before it), or where the plan ends
 function planView(t, x, j, stg) {
-  if (stg) { const inf = stg.inf; return {my: inf.hx0, foe: inf.hf0, myGone: inf.gone0.me, foeGone: inf.gone0.foe, meB: inf.meB0, foeB: inf.foeB0, myS: inf.myS0, foeS: inf.foeS0, field: inf.field0, step: true}; }
+  if (stg) { const inf = stg.inf; return {my: inf.hx0, foe: inf.hf0, myGone: inf.gone0.me, foeGone: inf.gone0.foe, meB: inf.meB0, foeB: inf.foeB0, myS: inf.myS0, foeS: inf.foeS0, field: inf.field0, step: true, lv: inf.lv, down: stg.down}; }
   const steps = ((st.plans[t.n] || {}).steps || []).filter(s => s.kind || s.txt || s.me || s.foe != null);
   const sim = steps.length ? simPlan(t, steps) : null, v = {};
   if (sim) {
-    Object.assign(v, {my: sim.myHP[x.k] || null, foe: sim.foeHP[j] || null, myGone: sim.usedMe[x.k] || '', foeGone: sim.usedFoe[j] || '', myS: sim.endS.me[x.k], foeS: sim.endS.foe[j], field: sim.endF});
+    Object.assign(v, {my: sim.myHP[x.k] || null, foe: sim.foeHP[j] || null, myGone: sim.usedMe[x.k] || '', foeGone: sim.usedFoe[j] || '', myS: sim.endS.me[x.k], foeS: sim.endS.foe[j], field: sim.endF,
+      lv: sim.lvEnd[x.k] || null, down: new Set(Object.entries(sim.foeHP).filter(([, h]) => h[1] <= 0).map(([q]) => +q))});
     if (sim.endK === x.k && sim.B.me[x.k]) v.meB = JSON.parse(JSON.stringify(sim.B.me[x.k]));
     if (sim.endJ === j && sim.B.foe[j]) v.foeB = JSON.parse(JSON.stringify(sim.B.foe[j]));
   }
@@ -2747,7 +2839,9 @@ function stepPop(i) {
   if (!steps[i] || !steps[i].kind) return;
   const sim = simPlan(t, steps), s = steps[i], inf = sim[i], pos = idx.indexOf(i);
   mem.spop = i; mem.monPeek = false;
-  if (!inf || !inf.r) { openPeek(`Step ${pos + 1} of ${idx.length}`, `<div class="spop">${stepBody(t, s, inf)}<p class="mut sm">Pick both mons for this step to see the numbers.</p></div>`); return; }
+  const nav = `<div class="spnav"><button class="btn sm" data-spgo="${pos > 0 ? idx[pos - 1] : ''}" ${pos > 0 ? '' : 'disabled'}>‹ Prev</button><span class="mut">Step ${pos + 1} of ${idx.length}</span><button class="btn sm" data-spgo="${pos < idx.length - 1 ? idx[pos + 1] : ''}" ${pos < idx.length - 1 ? '' : 'disabled'}>Next ›</button></div>`;
+  // no numbers for this step (a mon is already down, or one isn't picked): keep prev/next so it's not a dead end
+  if (!inf || !inf.r) { const why = inf && inf.foeDown ? `${esc(t.m[s.foe].s)} is already down by this step in the plan.` : inf && inf.meDown ? `${esc(label(inf.x.m))} is already down by this step in the plan.` : 'Pick both mons for this step to see the numbers.'; openPeek(`Step ${pos + 1} of ${idx.length}`, `<div class="spop">${nav}${stepBody(t, s, inf)}<p class="mut sm">${why}</p></div>`); return; }
   const r = inf.r, me = r.me, fo = r.foe, f = fieldOf(t), who = label(inf.x.m), m = t.m[s.foe];
   const hr = h => h[0] === h[1] ? `${h[0]}` : `${h[0]}–${h[1]}`;
   const bar = (h0, h1, mx) => { const w = v => Math.max(0, Math.min(100, 100 * v / mx)); return `<div class="sphp"><i class="b" style="width:${w(h1[1])}%"></i><i class="a" style="width:${w(h1[0])}%"></i></div><div class="sphpt"><b>${hr(h1)}</b><span class="mut"> / ${mx} HP</span>${h0[0] !== h1[0] || h0[1] !== h1[1] ? `<span class="mut"> · was ${hr(h0)}</span>` : ''}</div>`; };
@@ -2759,9 +2853,9 @@ function stepPop(i) {
     <div class="smr2">${z.status || z.err ? `<span class="mut">${z.err ? 'no calc' : z.reactive ? 'reactive' : 'status move'}</span>` : `<b>${z.lo}–${z.hi} HP</b><span class="dot">·</span>${pctR(z)}<span class="dot">·</span><span class="mut">crit ${z.clo}–${z.chi}</span>`}</div>${z.note ? `<div class="smr3">${esc(z.note)}</div>` : ''}</div>`;
   const pk = new Map((inf.picks || []).filter(q => q.z).map(q => [q.z.name, q]));
   const pill = q => !q ? '<span class="aip off">unlikely</span>' : `<span class="aip">${q.why === 'kill' ? (q.p >= 1 ? 'sees kill' : `sees kill ${Math.round(q.p * 100)}%`) : q.why === 'best' ? 'top damage' : q.why === 'maybe' ? 'may roll top' : q.why === 'random' ? 'random AI' : 'possible'}</span>`;
-  const isMv = z => z.name === s.mv || L.fixMove(z.name) === L.fixMove(s.mv);
+  const isMv = z => L.sameMove(z.name, s.mv);
   const title = s.kind === 'foe' ? `${esc(m.s)} uses ${esc(s.mv)} on ${esc(who)}` : s.kind === 'switch' ? `Switch to ${esc(who)} vs ${esc(m.s)}` : `${esc(who)} uses ${esc(s.mv)} on ${esc(m.s)}`;
-  let h = `<div class="spop"><div class="spnav"><button class="btn sm" data-spgo="${pos > 0 ? idx[pos - 1] : ''}" ${pos > 0 ? '' : 'disabled'}>‹ Prev</button><span class="mut">Step ${pos + 1} of ${idx.length}</span><button class="btn sm" data-spgo="${pos < idx.length - 1 ? idx[pos + 1] : ''}" ${pos < idx.length - 1 ? '' : 'disabled'}>Next ›</button></div>
+  let h = `<div class="spop">${nav}
     <div class="sptitle">${title}</div>
     <div class="spvs">${card('you', me, inf.x.m.species, inf.hx0, inf.hx1, r.sMe)}${card('them', fo, m.s, inf.hf0, inf.hf1, r.sFoe)}</div>
     <div class="spspd ${r.sMe > r.sFoe ? 'f' : r.sMe < r.sFoe ? 's' : ''}">${r.sMe > r.sFoe ? 'You move first' : r.sMe < r.sFoe ? 'They move first' : 'Speed tie'} · ${r.sMe} vs ${r.sFoe}${f.weather ? ` · ${esc(f.weather)}` : ''}${t.d ? ' · doubles' : ''}</div>`;
@@ -2781,7 +2875,7 @@ function xpLine(xp) {
   const ups = xp.ups.map(u => u.unk ? `<span class="mut">${esc(u.name)}: growth rate unknown</span>`
     : u.to > u.from ? `<b class="lvu">${esc(u.name)} Lv ${u.from}→${u.to}</b>${u.evo ? `<span class="warn">evolves at ${u.evo.lv}</span>` : ''}${u.learn && u.learn.length ? `<span class="mut">learns ${u.learn.map(esc).join(', ')}</span>` : ''}`
     : `<span class="mut">${esc(u.name)} ${u.left.toLocaleString()} exp to Lv ${u.from + 1}</span>`).join('');
-  return `<span class="xpl"><span class="xpg">${xp.sure ? '' : 'if it KOs: '}+${xp.each.toLocaleString()} exp${xp.n > 1 ? ` each (${xp.n} shared)` : ''}</span>${ups}</span>`;
+  return `<span class="xpl"><span class="xpg">${xp.sure ? '' : 'if it KOs: '}+${xp.each.toLocaleString()} exp${xp.n > 1 ? ` each (${xp.n} shared)` : ''}${xp.nShare ? ` · Exp Share +${xp.share.toLocaleString()}` : ''}</span>${ups}</span>`;
 }
 // one step of the plan as a turn card: who moves, what they use, and each target's HP bar (worst case) before → after
 function hpBar(h0, h1, mx, worst) {
@@ -2797,7 +2891,7 @@ function stepBody(t, s, inf) {
   const kind = s.kind === 'foe' ? ['foe', 'Their move'] : s.kind === 'switch' ? ['sw', 'Switch'] : ['mv', 'Your move'];
   const order = inf && s.kind === 'move' && inf.r ? (inf.meFirst ? 'you first' : inf.prioThem ? 'they first (priority)' : inf.first === 'tie' ? 'speed tie' : 'they first') : '';
   let h = `<div class="tch"><span class="tck k-${kind[0]}">${kind[1]}</span><span class="tct">${s.kind === 'switch' && inf && inf.vs ? `${esc(label(inf.vs.m))} → ` : ''}<b>${esc(nm)}</b>${lvTag} <span class="mut">vs ${esc(m ? m.s : '?')}</span></span></div>`
-    + (inf && (inf.turn || order) ? `<div class="tcs">${inf.turn ? `<span>Turn ${inf.turn}</span>` : ''}${order ? `<span>${order}</span>` : ''}${inf.myRisk ? '<span class="tcr">KO risk</span>' : ''}</div>` : '');
+    + (inf && (inf.turn || order) ? `<div class="tcs">${inf.turn ? `<span>Turn ${inf.turn}</span>` : ''}${order ? `<span>${order}</span>` : ''}${inf.myRisk ? `<span class="tcr">${inf.hx1 && inf.hx1[1] <= 0 ? 'Goes down' : 'KO risk'}</span>` : ''}</div>` : '');
   if (!inf) return h + (s.txt ? `<div class="nt">${esc(s.txt)}</div>` : '');
   if (inf.foeDown) return h + `<div class="tcw">${esc(m.s)} has already fainted by this step</div>`;
   if (inf.meDown) return h + `<div class="tcw">${esc(nm)} has fainted by this step (worst case)</div>`;
@@ -2806,6 +2900,8 @@ function stepBody(t, s, inf) {
   const row = (who, sp, mv, extra, tgt, bar, cls) => `<div class="act ${cls}"><div class="aw">${spr(sp, 24)}<span><b>${esc(who)}</b> ${mv}${extra ? ` <span class="mut">${extra}</span>` : ''}</span></div><div class="at"><span class="atn">→ ${esc(tgt)}</span>${bar}</div></div>`;
   const alt = picks => picks.length > 1 ? `AI could also: ${picks.slice(1).map(p => shortMv(p.z.name)).join(', ')}` : '';
   const pk = (inf.picks || []).slice().sort((a, b) => (b.z.status ? -1 : b.z.hi) - (a.z.status ? -1 : a.z.hi));
+  // lead with the move whose damage the plan applies (an Explosion already counted on an earlier turn drops back to 'could also')
+  if (inf.took) { const ix = pk.findIndex(q => q.z === inf.took || q.z.name === inf.took.name); if (ix > 0) pk.unshift(pk.splice(ix, 1)[0]); }
   const theirMv = z => z ? `<span class="mvn them">${esc(shortMv(z.name))}</span>${!z.status && !z.err ? ` <span class="dm">${pctR(z)}</span>` : ''}` : '';
   let acts = [];
   if (s.kind === 'move') {
@@ -2831,6 +2927,7 @@ function stepBody(t, s, inf) {
   for (const e of inf.eot || []) chips.push(`<span class="fxc fx-eot s-${e.side}">${esc(e.txt)}</span>`);
   if (inf.meB0 && s.kind !== 'switch' && !(inf.fx || []).some(e => e.kind === 'boost' && e.side === 'me')) chips.unshift(`<span class="fxc fx-live s-me"><b>${esc(nm)}: ${fmtB(inf.meB0.b)}</b> <span>in play</span></span>`);
   if (inf.foeB0 && Object.keys(inf.foeB0.b || {}).length) chips.unshift(`<span class="fxc fx-live s-foe"><b>${esc(m.s)}: ${fmtB(inf.foeB0.b)}</b> <span>in play</span></span>`);
+  if (inf.implied) chips.unshift(`<span class="fxc fx-warn s-me"><b>${esc(inf.implied.txt)}</b></span>`);
   if (chips.length) h += `<div class="fxs">${chips.join('')}</div>`;
   if (inf.xp) h += `<div class="sd">${xpLine(inf.xp)}</div>`;
   if (s.txt) h += `<div class="nt">${esc(s.txt)}</div>`;
@@ -2844,19 +2941,23 @@ function drawCalcPlan() {
   // you can switch to anyone except the mon that is out at the end of the plan
   const lastMon = [...steps].reverse().map(stepMon).find(Boolean) || null;
   const others = alive().filter(y => y.k !== (lastMon ? lastMon.k : x.k));
-  const pall = plansOf(t.n), pact = pall.find(z => z.active);
-  el.innerHTML = `<div class="cph"><b>Battle plan${pall.length > 1 && pact ? ` · ${esc(planName(t.n, pact))}` : ''}</b><span class="mut">${steps.length ? `${steps.length} step${steps.length > 1 ? 's' : ''}` : 'tap ＋ on a move'}</span><button class="btn sm" data-openplan>Edit plan</button></div>
+  const pall = plansOf(t.n);
+  el.innerHTML = `<div class="cph"><b>Battle plan</b><span class="mut">${steps.length ? `${steps.length} step${steps.length > 1 ? 's' : ''}` : 'tap ＋ on a move'}</span>${steps.length ? '<button class="btn sm" data-planadd>New</button>' : ''}<button class="btn sm" data-openplan>Edit plan</button></div>
+    ${pall.length > 1 ? `<div class="ptabs">${pall.map(z => `<button class="${z.active ? 'on' : ''}" data-plansw="${z.pid || 1}">${esc(planName(t.n, z))}</button>`).join('')}</div>` : ''}
     <div class="swr"><span class="mut">⇄ Add a switch${lastMon ? ` from ${esc(label(lastMon.m))}` : ''} to</span><div class="swl">${others.map(y => `<button data-addsw="${esc(y.k)}" class="${y.k === x.k ? 'cur' : ''}">${spr(y.m.species, 26)}${esc(label(y.m))}</button>`).join('')}</div></div>
     ${steps.length ? `<div class="psl" data-drag="${esc(t.n)}">${steps.map((s, i) => `<div class="pst${mem.calc && mem.calc.at && mem.calc.at.i === p.steps.indexOf(s) ? ' here' : ''}" data-dragi="${p.steps.indexOf(s)}"><span class="pnum">${i + 1}</span>${s.kind ? `<div class="pgo sxw" data-sx="${p.steps.indexOf(s)}" role="button" tabindex="0">${stepBody(t, s, sim[i])}</div>` : `<button class="pgo" data-pgo="${i}" aria-label="Open this step in the calc"><div class="sh1"><span>${s.foe != null && t.m[s.foe] ? `vs ${esc(t.m[s.foe].s)}` : ''}${s.me ? ` → <b>${esc(s.me)}</b>` : ''}</span></div>${s.txt ? `<div class="nt">${esc(s.txt)}</div>` : ''}</button>`}<button class="pdx" data-pdel="${i}" aria-label="Remove step">×</button></div>`).join('')}</div>` : ''}`;
+  if (isBoss(t)) paintRings($$('[data-addsw]', el).map(b => [b, b.dataset.addsw]), t, [t.m[c.j]]);
 }
 // sprite picker popup (used instead of dropdowns)
 function myPickItems(cur) { const t = mem.calc ? mem.calc.t : D.trainers[st.ti]; return alive().map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${fightLv(y, t)}`, on: y.k === cur, pty: y.party})); }
-function openMonPick(title, items, cb) {
+function openMonPick(title, items, cb, ring) {   // ring: {t, foes} = show medal rings for your mons (boss fights)
   mem.pickCb = cb; mem.pickAt = 0;
   let el = $('#mpick'); if (!el) { el = document.createElement('div'); el.id = 'mpick'; el.className = 'mpick'; document.body.appendChild(el); }
   el.innerHTML = `<div class="mpb" data-mpx></div><div class="mpp" role="dialog" aria-label="${esc(title)}"><div class="mph"><b>${esc(title)}</b><button class="xbtn" data-mpx aria-label="Close">×</button></div>
     <div class="mpg">${items.map(i => `<button class="mpi${i.on ? ' on' : ''}${i.dim ? ' dim' : ''}${i.pty ? ' pty' : ''}" data-mpi="${esc(i.id)}">${spr(i.sp, 44)}<span class="nm">${esc(i.name)}</span><span class="sub">${esc(i.sub || '')}</span></button>`).join('')}</div></div>`;
   el.classList.remove('out'); el.classList.add('on');
+  el.classList.toggle('ringed', !!ring);
+  if (ring) { $('.mph', el).insertAdjacentHTML('afterend', ringLegend(ring.t, ring.foes)); paintRings($$('[data-mpi]', el).map(b => [b, b.dataset.mpi]), ring.t, ring.foes); }
 }
 // held items: set one in the calc and it's used everywhere until you change it back
 const ITEM_GROUPS = [
@@ -2985,14 +3086,17 @@ function openPlan() {
         let j = s && s.foe != null ? s.foe : null;
         if (j == null) { const have = new Set(p.steps.map(x => x.foe)); j = t.m.findIndex((_, k) => !have.has(k)); if (j < 0) j = 0; }
         const y = s ? stepMon(s) : null;
-        mem.afterClose = null; closeSheet(); openCalc(j, y ? y.k : null); return;
+        mem.afterClose = null; closeSheet();
+        // a real step: open the calc at that step (its HP, boosts and level), not at the end of the plan
+        if (s && s.kind) { const P = st.plans[t.n], k = P && P.steps ? P.steps.findIndex(q => stepSig(q) === stepSig(s)) : -1; if (k >= 0 && enterStage(t, k)) return; }
+        openCalc(j, y ? y.k : null); return;
       }
       else if (tg.hasAttribute('data-clear')) { dropPlan(t); closeSheet(); renderBattle(); toast('Plan deleted'); return; }
       else return;
       save(); draw();
     });
   });
-  mem.afterClose = () => { if (st.tab === 'battle' || st.tab === 'plans') renderBattle(); if (st.tab === 'run') renderRun(); };
+  mem.afterClose = () => { if (st.tab === 'battle') renderBattle(); if (st.tab === 'run') renderRun(); };
 }
 
 // ================= plan finder: the battle solver (runs in a web worker, falls back to the page)
@@ -3283,7 +3387,7 @@ function solveUse(t) {
     Object.assign(cur, plan, {pid: Date.now()});
     savePlanObj(t, cur);
   }
-  toast(st.tab === 'lab' ? `Saved to your Plans tab for ${t.n}${cur && !planEmpty(cur) ? ' (your old plan is still in its tabs)' : ''}.` : 'Saved as a new plan. Your old plan is still in the tabs.');
+  toast(st.tab === 'lab' ? `Saved as a plan for ${t.n.replace(/ @ .*$/, '')}: open it from the Battle page${cur && !planEmpty(cur) ? '. Your old plan is still there too' : ''}.` : 'Saved as a new plan. Your old plan is still there too.');
   rerender();
 }
 // grade your own plan, step by step
@@ -4071,7 +4175,8 @@ function dblEvents(e) {
       const other = cfg.me[1 - s], t0 = F.home;
       let items = alive().map(y => ({id: y.k, sp: y.m.species, name: label(y.m), sub: `Lv${fightLv(y, t0)}`, on: y.k === cfg.me[s], pty: y.party, dim: y.k === other}));
       if (F.ally) { const al = F.ally.map((m, i) => ({id: 'ally:' + i, sp: m.s, name: m.s, sub: `Steven's · Lv${m.l}`, on: cfg.me[s] === 'ally:' + i, dim: other === 'ally:' + i})); items = s === 1 ? al : items; }
-      openMonPick(s === 1 && F.ally ? "Steven's mon" : 'Your mon', items, k => { if (k === cfg.me[1 - s]) cfg.me[1 - s] = cfg.me[s]; cfg.me[s] = k; if (!k.startsWith('ally:')) st.active = k; redraw(); });
+      openMonPick(s === 1 && F.ally ? "Steven's mon" : 'Your mon', items, k => { if (k === cfg.me[1 - s]) cfg.me[1 - s] = cfg.me[s]; cfg.me[s] = k; if (!k.startsWith('ally:')) st.active = k; redraw(); },
+        (s === 1 && F.ally) || !F.foes.some(isBoss) || !fs().some(f => f && !f.dead) ? null : {t: F.home, foes: fs().filter(f => f && !f.dead).map(f => f.tt.m[f.j])});
     }
     return true;
   }
@@ -4273,6 +4378,90 @@ const SURE_ITEMS = [['Silk Scarf', 'Normal', 1, 'Dewford, before Brawly'], ['Bla
 const MEDAL = {gold: 6, silver: 5, bronze: 4, silverx: 3, bronzex: 2, punt: 1};
 const MTAG = {gold: '<i class="mdl gold"></i>', silver: '<i class="mdl silver"></i>', bronze: '<i class="mdl bronze"></i>', silverx: '<i class="mdl risk"></i>', bronzex: '<i class="mdl risk"></i>', punt: '<i class="mdl punt"></i>'};
 const MTXT = {gold: 'Outspeeds, OHKOs', silver: 'Tanks all (crits too), OHKOs', bronze: 'Outspeeds, tanks all (crits too), 2HKOs', silverx: 'Tanks a hit, OHKOs · crit kills', bronzex: 'Outspeeds, 2HKOs · crit kills', punt: 'Tanks all (crits too), OHKO'};
+// what a mon will be at a level: its form, ability and moves (now + everything its line learns on the way)
+function medalForm(m, lv0, lv) {
+  const fm = formAt(m.species, lv), ab = evolvedAbility(normSp(m.species), fm.sp, m.ability), mv = new Map(m.moves.map(q => [mvName(q), null]));
+  fm.path.forEach((sp, i) => {
+    const inAt = i ? ((EVO[fm.path[i - 1]] || []).find(e => e.to === sp) || {}).lv || 0 : 0;
+    const outAt = i < fm.path.length - 1 ? ((EVO[sp] || []).find(e => e.to === fm.path[i + 1]) || {}).lv || 999 : 999;
+    for (const [l, q] of (D.dex[sp] || {ls: []}).ls) { const n = mvName(q); if (l <= lv0 || l > lv || l < inAt || mv.has(n)) continue; mv.set(n, {l, sp, delay: l > outAt}); }
+  });
+  return {fm, ab, mv};
+}
+// THE medal rule, shared by the IV medals and the calc's picker rings: one calc mon vs one foe, both at full HP.
+// others = the rest of their side in doubles: surviving means surviving everyone's biggest hits together
+function medalLook(me, foe, names, F, w, bSpe, ab, others = []) {
+  // their Intimidate counts (the calc shows it too)
+  me.boosts.atk = foe.ability === 'Intimidate' && !['Clear Body', 'White Smoke', 'Hyper Cutter'].includes(me.ability) ? -1 : 0;
+  const sp = L.speedOf(me, bSpe, w), first = sp > L.speedOf(foe, false, w);
+  const hs = names.map(n => { try { return L.moveLine(me, foe, n, F.me); } catch (e) { return null; } })
+    .filter(z => z && !z.status && !z.err && !z.immune && !/Explosion|Self-Destruct/.test(z.name)).map(z => Object.assign(z, {p: koChance(z, me, foe, ab)}));
+  const ko = hs.slice().sort((a, b) => b.p - a.p || b.lo - a.lo)[0] || null;
+  const two = hs.find(z => z.kills === z.n || /guaranteed (O|2)HKO/.test(z.ko || '')) || null;
+  const hits = f => f._moves.map(n => { try { return L.moveLine(f, me, n, F.foe, {theirs: true}); } catch (e) { return null; } }).filter(z => z && !z.status && !z.err);
+  const top = (th, k) => th.slice().sort((a, b) => b[k] - a[k])[0], th = hits(foe), oth = others.map(hits);
+  const hp = me.maxHP(), big = top(th, 'hi'), bigC = top(th, 'chi'), add = k => oth.reduce((n, q) => n + ((top(q, k) || {})[k] || 0), 0);
+  const survN = (big ? big.hi : 0) + add('hi') < hp, survC = (bigC ? bigC.chi : 0) + add('chi') < hp, p = ko ? ko.p : 0;
+  // a 2HKO leaves it alive once: Counter / Mirror Coat send that hit back doubled
+  const back = two && foe._moves.some(n => L.fixMove(n) === (two.cat === 'Physical' ? 'Counter' : 'Mirror Coat')) ? k => 2 * Math.min(two[k], foe.maxHP() - 1) : () => 0;
+  const two1 = survN && back('hi') + add('hi') < hp, twoC = survC && back('chi') + add('chi') < hp;
+  const tier = first && p >= .95 ? 'gold' : !first && survC && p >= .95 ? 'silver' : first && twoC && two ? 'bronze'
+    : !first && survN && p >= .95 ? 'silverx' : first && two1 && two ? 'bronzex' : survC && p >= .85 ? 'punt' : null;
+  return {first, ko, two, p, survN, survC, big, bigC, tier, sp, hp};
+}
+// ================= rings in the calc's mon picker (boss fights): the medal each of your mons earns against the foe on the calc.
+// Solid = right now, exactly what the calc will show (its moves and item, never above the level cap).
+// Dashed = only at the cap: more levels, an evolution or a level-up move, or an item you can always get by then.
+const RINGS = ['gold', 'silver', 'bronze'];
+function ringOf(x, t, foes) {
+  const bi = TIDX[t.n], m = x.m, w = fieldOf(t).weather, cap = (capFor(bi) || {}).cap || null, lv0 = lvOf(x);
+  const at = cap || Math.max(lv0, ...t.m.map(q => q.l)), now = cap ? Math.min(fightLv(x, t), cap) : fightLv(x, t);
+  const sig = [t.n, foes.map(f => f.s + f.l).join('+'), x.k, m.species, m.item || '', m.moves.join(), now, at, w || ''].join('~');
+  const C = mem.ringC || (mem.ringC = new Map()); if (C.has(sig)) return C.get(sig); if (C.size > 800) C.clear();
+  const F = L.fields({weather: w, badges: t.b, doubles: foes.length > 1}), FO = foes.map(f => L.mkMon(foeInput(f, null, 0)));
+  const best = (o, names, ab) => {
+    let r = null; const me = L.mkMon(Object.assign({nature: m.nature, ivs: m.ivs, item: m.item, ability: ab, moves: names}, o));
+    FO.forEach((foe, i) => { const q = medalLook(me, foe, names, F, w, t.b >= 2, ab, FO.filter((_, k) => k !== i)); if (RINGS.includes(q.tier) && (!r || MEDAL[q.tier] > MEDAL[r.kind])) r = {kind: q.tier, foe: foes[i].s, hit: q.tier === 'bronze' ? q.two : q.ko}; });
+    return r;
+  };
+  const rank = r => r ? MEDAL[r.kind] : 0;
+  let out = null;
+  try {
+    out = best({species: calcName(m.species), level: now}, m.moves.map(mvName), m.ability);
+    if (rank(out) < MEDAL.gold) {
+      const {fm, ab, mv} = medalForm(m, lv0, at), sp = calcName(fm.sp), names = [...mv.keys()], need = extra => `Lv${at}${fm.sp !== normSp(m.species) ? ' ' + fm.sp : ''}${extra ? ' + ' + extra : ''}`, c = best({species: sp, level: at}, names, ab);
+      if (rank(c) > rank(out)) out = Object.assign(c, {soon: need(mv.get(c.hit.name) ? shortMv(c.hit.name) : '')});
+      const sk = splitIdx(bi);
+      if (rank(out) < MEDAL.gold) for (const [it, ty, from] of SURE_ITEMS) {
+        if (sk < from || it === m.item || (sk === 3 && from === 3 && TPOS[bi] < TPOS[D.splits[3].leader])) continue;
+        const q = best({species: sp, level: at, item: it}, names, ab); if (q && q.kind === 'gold' && q.hit.type === ty) { out = Object.assign(q, {soon: need(it)}); break; }
+      }
+    }
+  } catch (e) { out = null; }
+  if (out) { out.lv = out.soon ? at : now; out.cap = cap; }
+  C.set(sig, out); return out;
+}
+// paint rings on buttons already on screen (els: [button, mon key]); works in short bursts so the picker opens at once
+function paintRings(els, t, foes) {
+  if (!t || !foes.length) return;
+  const mons = new Map(alive().map(x => [x.k, x])); let i = 0;
+  const step = () => {
+    const t0 = performance.now();
+    while (i < els.length && performance.now() - t0 < 24) {
+      const [el, k] = els[i++], x = mons.get(k); if (!x || !el.isConnected) continue;
+      const r = ringOf(x, t, foes); if (!r) continue;
+      el.classList.add('rg', 'rg-' + r.kind); if (r.soon) el.classList.add('soon');
+      el.setAttribute('aria-label', `${label(x.m)}, ${r.kind} medal${foes.length > 1 ? ' vs ' + r.foe : ''}${r.soon ? ' at ' + r.soon : ''}`);
+      const sub = el.querySelector('.sub'); if (sub && (r.soon || foes.length > 1)) sub.textContent = r.soon || `→ ${r.foe}`;
+    }
+    if (i < els.length && els[i][0].isConnected) setTimeout(step, 0);
+  };
+  step();
+}
+function ringLegend(t, foes) {
+  const c = (capFor(TIDX[t.n]) || {}).cap;
+  return `<div class="rgl"><b>Medals vs ${esc(foes.map(f => f.s).join(' + '))}${c ? `, at or under the Lv${c} cap` : ''}</b><span><i class="mdl gold"></i>faster, OHKOs</span><span><i class="mdl silver"></i>slower, survives even a crit, OHKOs</span><span><i class="mdl bronze"></i>faster, survives even a crit, 2HKOs</span><span><i class="mdl dash"></i>not yet: needs what's written under it</span></div>`;
+}
 function runHighlights(id, sig) {
   const x = myMons().find(y => y.id === id), box = $('#ivhl'); if (!x || !box) return;
   const bosses = bossesAhead();
@@ -4282,13 +4471,7 @@ function runHighlights(id, sig) {
   const one = bi => {
     const t = D.trainers[bi], cap = capFor(bi), sk = splitIdx(bi);
     const lv = Math.max(lv0, cap && cap.cap ? cap.cap : Math.max(...t.m.map(q => q.l)));
-    const fm = formAt(m.species, lv), ab = evolvedAbility(normSp(m.species), fm.sp, m.ability);
-    const mv = new Map(m.moves.map(q => [mvName(q), null]));
-    fm.path.forEach((sp, i) => {
-      const inAt = i ? ((EVO[fm.path[i - 1]] || []).find(e => e.to === sp) || {}).lv || 0 : 0;
-      const outAt = i < fm.path.length - 1 ? ((EVO[sp] || []).find(e => e.to === fm.path[i + 1]) || {}).lv || 999 : 999;
-      for (const [l, q] of (D.dex[sp] || {ls: []}).ls) { const n = mvName(q); if (l <= lv0 || l > lv || l < inAt || mv.has(n)) continue; mv.set(n, {l, sp, delay: l > outAt}); }
-    });
+    const {fm, ab, mv} = medalForm(m, lv0, lv);
     const base = {species: calcName(fm.sp), level: lv, nature: m.nature, ability: ab, item: m.item, moves: [...mv.keys()]};
     const mk = (ivs, item) => L.mkMon(Object.assign({}, base, {ivs}, item != null ? {item} : {}));
     const R = mk(m.ivs), Z = mk(zero);
@@ -4300,20 +4483,7 @@ function runHighlights(id, sig) {
     t.m.forEach((q, j) => {
       let foe; try { foe = L.mkMon(foeInput(q, null, j)); } catch (e) { return; }
       const sF = L.speedOf(foe, false, t.w);
-      // everything about one version of our mon vs this foe mon
-      const look = me => {
-        const first = spOf(me) > sF;
-        const hs = [...mv.keys()].map(n => { try { return L.moveLine(me, foe, n, F.me); } catch (e) { return null; } })
-          .filter(z => z && !z.status && !z.err && !z.immune && !/Explosion|Self-Destruct/.test(z.name)).map(z => Object.assign(z, {p: koChance(z, me, foe, ab)}));
-        const ko = hs.slice().sort((a, b) => b.p - a.p || b.lo - a.lo)[0] || null;
-        const two = hs.find(z => z.kills === z.n || /guaranteed (O|2)HKO/.test(z.ko || '')) || null;
-        const th = foe._moves.map(n => { try { return L.moveLine(foe, me, n, F.foe, {theirs: true}); } catch (e) { return null; } }).filter(z => z && !z.status && !z.err);
-        const hpM = me.maxHP(), big = th.slice().sort((a, b) => b.hi - a.hi)[0], bigC = th.slice().sort((a, b) => b.chi - a.chi)[0];
-        const survN = !big || big.hi < hpM, survC = !bigC || bigC.chi < hpM, p = ko ? ko.p : 0;
-        const tier = first && p >= .95 ? 'gold' : !first && survC && p >= .95 ? 'silver' : first && survC && two ? 'bronze'
-          : !first && survN && p >= .95 ? 'silverx' : first && survN && two ? 'bronzex' : survC && p >= .85 ? 'punt' : null;
-        return {first, ko, two, p, survN, survC, big, bigC, tier, sp: spOf(me), hp: hpM};
-      };
+      const names = [...mv.keys()], look = me => medalLook(me, foe, names, F, t.w, t.b >= 2, ab);
       const r = look(R), z = look(Z);
       let use = r, item = null;
       if ((MEDAL[r.tier] || 0) < MEDAL.gold) for (const [it, ty] of items) {
@@ -4719,6 +4889,7 @@ function renderRun() {
   }
   if (lastSplit !== -1) h += `</details>`;
   h += `</div>`;
+  h += plansSection();
   // deaths
   const deaths = Object.values(r.deaths || {}).sort((a, b) => a.ts - b.ts);
   if (deaths.length) h += `<h2>Graveyard</h2><div class="card">${deaths.map(d => `<div class="drow">${spr(d.species, 40)}<div class="grow"><b>${esc(d.nick && key(d.nick) !== key(d.species) ? d.nick : d.species)}</b><div class="mut sm">${esc(d.species)} Lv ${d.lv || '?'} · noticed ${fmtD(d.ts)}${d.at ? ' near ' + esc(d.at) : ''}</div></div></div>`).join('')}</div>`;
@@ -4746,7 +4917,7 @@ function nextFights() {
 function plansSection() {
   const names = Object.keys(st.plans).filter(n => TIDX[n] != null).sort((a, b) => (TPOS[TIDX[a]] || 0) - (TPOS[TIDX[b]] || 0));
   let h = `<h2>All plans</h2>`;
-  if (!names.length) return h + `<div class="card empty">No plans yet. Open a trainer and tap “Plan this fight”.</div>`;
+  if (!names.length) return h + `<div class="card empty">No plans yet. On Battle, tap one of their mons and use ＋ on a move.</div>`;
   const {nt, nb} = nextFights();
   const pin = n => n === nt ? 'Next fight' : n === nb ? 'Next boss' : '';
   const row = n => {
@@ -4846,7 +5017,7 @@ function drawSyncCard() {
     <button class="btn sm" style="margin-top:10px" data-act="gdisc">Disconnect this device</button>`;
 }
 // ================= tabs, save loading, events, start-up
-const RENDER = {battle: () => renderQuick(), plans: () => renderPlans(), lab: () => renderLab(), team: () => renderTeam(), dex: () => renderDex(), run: () => renderRun()};
+const RENDER = {battle: () => renderQuick(), lab: () => renderLab(), team: () => renderTeam(), dex: () => renderDex(), run: () => renderRun()};
 function setTab(t, fromUser) {
   if (t === 'guides') t = 'run';
   if (!RENDER[t]) t = 'battle';
@@ -4870,7 +5041,8 @@ async function loadSav(file) {
     st.save = s;
     const all = s.party.concat(...s.boxes.map(b => b.mons)).filter(m => !m.egg);
     const now = new Map(); for (const m of all) now.set(monKey(m), m.level);
-    for (const k of Object.keys(st.lvOver)) if (!now.has(k) || now.get(k) >= st.lvOver[k]) delete st.lvOver[k];
+    // the save is the truth: levels typed in for planning don't survive loading a new one
+    const nTyped = Object.keys(st.lvOver).filter(k => now.has(k) && now.get(k) !== st.lvOver[k]).length; st.lvOver = {};
     st.partyOver = [];
     const byKey = new Map(all.map(m => [monKey(m), m]));
     for (const k of Object.keys(st.evoOver)) if (!byKey.has(k)) delete st.evoOver[k];
@@ -4910,7 +5082,10 @@ async function loadSav(file) {
     $('#saveBtn').title = 'Update .sav';
     const bits = [`${s.party.length} in party, ${s.boxes.reduce((a, b) => a + b.mons.length, 0)} boxed`, `${badgesOf(s)} badges`];
     if (nEnc) bits.push(`${nEnc} encounter${nEnc > 1 ? 's' : ''} logged`); if (nBeat) bits.push(`${nBeat} trainers ticked off`); if (nDead) bits.push(`${nDead} new in the graveyard`);
-    toast('Save loaded: ' + bits.join(' · '), 4500);
+    if (nTyped) bits.push(`${nTyped} typed level${nTyped > 1 ? 's' : ''} cleared, using your save's`);
+    const clash = myMons().map(x => [x, statClash(x)]).filter(z => z[1]);
+    if (clash.length) bits.push(`WARNING: calc stats don't match your save for ${clash.map(z => `${label(z[0].m)} (${z[1]})`).join(', ')}. Send this to Claude before trusting the calc`);
+    toast('Save loaded: ' + bits.join(' · '), clash.length ? 15000 : 4500);
     rerender();
   } catch (e) { toast(e.message || 'Could not read that file'); }
 }
@@ -4932,7 +5107,7 @@ function bind() {
     else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('learn')) { if (mem.learn) mem.learn.q = []; showLearn(); }
     else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('on')) closeMonPick();
     else if (e.key === 'Escape' && $('#sheet').classList.contains('on')) closeSheet();
-    else if ((st.tab === 'battle' || st.tab === 'plans') && !$('#sheet').classList.contains('on') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); }
+    else if (st.tab === 'battle' && !$('#sheet').classList.contains('on') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); }
   });
   document.addEventListener('click', e => {
     const tg = e.target;
@@ -4940,7 +5115,7 @@ function bind() {
     if (mem.lpFired) { mem.lpFired = false; if (Date.now() - (mem.lpUp || 0) < 450) { e.preventDefault(); return; } }
     if (tg.closest('[data-peekx]')) { if (Date.now() - (mem.peekAt || 0) > 350) closePeek(); return; }
     if (learnClick(e)) return;
-    // plan finder (solver) controls, on the Plans tab and in its popups
+    // plan finder (solver) controls, in the Lab and its popups
     if (tg.closest('#solvSlot, .spop, [data-act="rateplan"]')) {
       const tx = tg.closest('[data-tix]'), tt = tx ? D.trainers[+tx.dataset.tix] : (tg.closest('.spop') || tg.closest('#v-lab')) && mem.solveT ? mem.solveT : D.trainers[st.ti];
       if (solverClick(tg, tt)) return;
@@ -4949,8 +5124,8 @@ function bind() {
     // a battle-plan step: tap for its full detail in a popup
     const sx = tg.closest('[data-sx]');
     if (sx && !tg.closest('button:not([data-sx]), input, select')) {
-      // a step in the calc's plan list or on the Plans tab: the calc jumps to that point of the fight
-      if (tg.closest('#cplan, #v-plans')) { const t = mem.calc && tg.closest('#cplan') ? mem.calc.t : D.trainers[st.ti]; if (enterStage(t, +sx.dataset.sx)) return; }
+      // a step in the calc's plan list: the calc jumps to that point of the fight
+      if (mem.calc && tg.closest('#cplan')) { if (enterStage(mem.calc.t, +sx.dataset.sx, true)) return; }
       stepPop(+sx.dataset.sx); return;
     }
     const spp = tg.closest('[data-stagepop]'); if (spp) { stepPop(+spp.dataset.stagepop); return; }
@@ -4969,18 +5144,16 @@ function bind() {
     const sgo = tg.closest('[data-sgo]'); if (sgo) { closePeek(); openCalc(+sgo.dataset.sgo, sgo.dataset.mk); return; }
     if (monPickClick(e)) return;
     if (tg.closest('[data-close]')) { closeSheet(); return; }
-    const fv = tg.closest('[data-fv]'); if (fv) { st.foeView = fv.dataset.fv; touchState(); renderBattle(); return; }
     const mvw = tg.closest('[data-mview]');
     if (mvw) {
       st.monView = mvw.dataset.mview;
       if (st.monView === 'party' && !viewMons().some(x => x.k === st.active)) { const f0 = viewMons()[0]; if (f0) st.active = f0.k; }
       touchState(); renderBattle(); return;
     }
-    if (tg.closest('[data-goplans]')) { setTab('plans', true); window.scrollTo({top: 0}); return; }
-    const pmn = tg.closest('[data-planmin]');
-    if (pmn) { const n = pmn.dataset.planmin; if (st.planMin[n]) delete st.planMin[n]; else st.planMin[n] = true; saveLocal(); if (st.tab === 'run') renderRun(); else renderBattle(); return; }
-    const psw = tg.closest('[data-plansw]'); if (psw) { switchPlan(D.trainers[st.ti], +psw.dataset.plansw); renderBattle(); return; }
-    if (tg.closest('[data-planadd]')) { const t = D.trainers[st.ti]; addPlan(t); delete st.planMin[t.n]; renderBattle(); openPlan(); return; }
+    // the plan button on Battle: the calc at the plan's first step (or the editor, if it only has notes)
+    if (tg.closest('[data-goplans]')) { const t = D.trainers[st.ti], ps = (st.plans[t.n] || {steps: []}).steps || []; if (!ps.some((s, i) => s.kind && enterStage(t, i))) openPlan(); return; }
+    const psw = tg.closest('[data-plansw]'); if (psw) { const c = mem.calc, t = c ? c.t : D.trainers[st.ti]; switchPlan(t, +psw.dataset.plansw); if (c) { c.at = null; drawCalc(); } renderBattle(); return; }
+    if (tg.closest('[data-planadd]')) { const c = mem.calc, t = c ? c.t : D.trainers[st.ti]; addPlan(t); if (c) { c.at = null; drawCalc(); } renderBattle(); return; }
     const phd = tg.closest('[data-planhide]');
     if (phd) { const n = phd.dataset.planhide; if (st.planHide[n]) delete st.planHide[n]; else st.planHide[n] = true; touchState(); rerender(); return; }
     if (tg.closest('[data-act="hiddenplans"]')) { mem.showHidden = !mem.showHidden; rerender(); return; }
@@ -5085,7 +5258,7 @@ function bind() {
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(ev => document.addEventListener(ev, e => e.preventDefault(), {passive: false}));
   document.addEventListener('touchmove', e => { if (e.touches && e.touches.length > 1) e.preventDefault(); }, {passive: false});
   document.addEventListener('contextmenu', e => { if (e.target.closest(LP_SEL) || e.target.closest('[data-dragi]')) e.preventDefault(); });
-  // hold a plan step to pick it up, slide it up or down, let go to drop it (Plans tab, calc and plan editor)
+  // hold a plan step to pick it up, slide it up or down, let go to drop it (calc and plan editor)
   let dg = null;
   const dragItems = box => [...box.children].filter(e => e.matches('[data-dragi]'));
   const scrollerOf = el => { for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) { const o = getComputedStyle(e).overflowY; if ((o === 'auto' || o === 'scroll') && e.scrollHeight > e.clientHeight + 2) return e; } return null; };
@@ -5151,8 +5324,13 @@ function bind() {
     if (tg.id === 'cMeHP' || tg.id === 'cFoeHP') {
       const v = parseInt(tg.value, 10); if (isNaN(v)) return;
       const hp = Math.max(1, Math.min(+tg.max, v));
+      // keep the mini HP bar under the box in step with what you type
+      const host = tg.closest('.hpr'), bar = host && host.parentElement && host.parentElement.querySelector('.hpm i');
+      if (bar) { const p = Math.max(0, Math.min(100, 100 * hp / +tg.max)); bar.style.width = p + '%'; bar.className = 'hb-' + (p > 50 ? 'g' : p > 20 ? 'y' : 'r'); }
       if (c.at) { const E = calcEdit(c.t, c, tg.id === 'cMeHP' ? 'me' : 'foe'); E.o.hp = hp; E.save(); drawCalc(true); return; }
       c.noPlanHP = true;   // you typed an HP: use yours, not the plan's
+      // with a plan: a what-if for this calc only, so the plan keeps its own starting HP ("Use the plan" brings it back)
+      if (((st.plans[c.t.n] || {}).steps || []).some(q => q.kind)) { c.hpOv = c.hpOv || {me: {}, foe: {}}; if (tg.id === 'cMeHP') c.hpOv.me[calcMe().k] = hp; else c.hpOv.foe[c.j] = hp; drawCalc(true); return; }
       if (tg.id === 'cMeHP') sideState(c.t, 'me', calcMe().k).hp = hp; else sideState(c.t, 'foe', c.j).hp = hp;
       touchState(); drawCalc(true);
     }
@@ -5182,7 +5360,6 @@ function onAct(act, a) {
   if (act === 'prev') step(-1); else if (act === 'next') step(1);
   else if (act === 'pick') openPicker();
   else if (act === 'plan') openPlan();
-  else if (act === 'pickme') openMePicker();
   else if (act === 'load') $('#savInput').click();
   else if (act === 'mode') { try { localStorage.setItem(MODE_KEY, a.dataset.v); } catch (e) {} applyMode(a.dataset.v); applyTheme(); openSettings(); }
   else if (act === 'syncnow') { Gist.syncNow(true); }
@@ -5283,7 +5460,7 @@ async function boot() {
   const gk = window.EK_GUIDE_KEY || st.guideKey;
   if (gk) await unlockGuides(gk, true);
   setTab(st.tab || 'battle');
-  if (st.calcOpen && (st.tab === 'battle' || st.tab === 'plans') && D.trainers[st.ti] && D.trainers[st.ti].n === st.calcOpen.n) openCalc(st.calcOpen.j);
+  if (st.calcOpen && st.tab === 'battle' && D.trainers[st.ti] && D.trainers[st.ti].n === st.calcOpen.n) openCalc(st.calcOpen.j);
   connectCloud();
   if (Gist.on()) { Gist.start(); Gist.syncNow(); setSync('syncing'); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
@@ -5307,6 +5484,6 @@ function swSetup() {
   }).catch(() => {});
 }
 
-// Test hook, local test servers only: __ek.st, __ek.D, __ek.idx('Leader Brawly'), __ek.rerender()
-if (location.hostname === 'localhost') window.__ek = {get st() { return st; }, get D() { return D; }, idx: n => TIDX[n], rerender, setTab};
+// Test hook, local test servers only: __ek.st, __ek.D, __ek.idx('Leader Brawly'), __ek.rerender(), __ek.sim(t, steps) = simPlan
+if (location.hostname === 'localhost') window.__ek = {ring: ringOf, meIn: meInput, get st() { return st; }, get D() { return D; }, idx: n => TIDX[n], rerender, setTab, sim: (t, steps) => simPlan(t, steps), alive, stepMon, planNextFoe, bat, myMons};
 }
