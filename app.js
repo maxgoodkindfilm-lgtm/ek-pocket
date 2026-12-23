@@ -5210,7 +5210,7 @@ function bind() {
       touchState(); renderBattle(); return;
     }
     // the plan button on Battle: the calc at the plan's first step (or the editor, if it only has notes)
-    if (tg.closest('[data-goplans]')) { const t = D.trainers[st.ti], ps = (st.plans[t.n] || {steps: []}).steps || []; if (!ps.some((s, i) => s.kind && enterStage(t, i))) openPlan(); return; }
+    if (tg.closest('[data-goplans]')) { openPlan(); return; }
     const psw = tg.closest('[data-plansw]'); if (psw) { const c = mem.calc, t = c ? c.t : D.trainers[st.ti]; switchPlan(t, +psw.dataset.plansw); if (c) { c.at = null; drawCalc(); } renderBattle(); return; }
     if (tg.closest('[data-planadd]')) { const c = mem.calc, t = c ? c.t : D.trainers[st.ti]; addPlan(t); if (c) { c.at = null; drawCalc(); } renderBattle(); return; }
     const phd = tg.closest('[data-planhide]');
@@ -5284,6 +5284,9 @@ function bind() {
     const foe = tg.closest('.foe');
     if (foe && !tg.closest('button')) {
       const tt = foe.dataset.kot != null ? D.trainers[+foe.dataset.kot] : D.trainers[st.ti];
+      // in the battle plan: open the calc at the first step against this mon
+      const fj = +foe.dataset.j, ps = st.tab === 'battle' ? (st.plans[tt.n] || {}).steps || [] : [];
+      if (ps.some((s, i) => s.kind && s.foe === fj && enterStage(tt, i))) return;
       if (tt.d && st.tab === 'battle') openDoubles(tt, {tt, j: +foe.dataset.j}); else openCalc(+foe.dataset.j);
       return;
     }
