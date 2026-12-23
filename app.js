@@ -2921,6 +2921,7 @@ function stepBody(t, s, inf) {
     acts.push(inf.asleep === 'foe' ? row(m.s, m.s, '<span class="mut">is asleep</span>', '', nm, barMe(), 'them') : row(m.s, m.s, theirMv(inf.foeMv) || esc(s.mv), '', nm, barMe(), 'them'));
   }
   h += `<div class="acts">${acts.filter(Boolean).join('')}</div>`;
+  if (s.kind === 'move' && inf.r && !inf.mine && s.mv) h += `<div class="tcw">${esc(nm)} doesn't know ${esc(s.mv)} now, so this step does nothing</div>`;
   // what changed: boosts and drops (with where from), status, berries, weather, heals, end of turn
   const chips = [];
   for (const e of inf.fx || []) chips.push(`<span class="fxc fx-${e.kind}${e.kind === 'boost' ? (/−/.test(e.txt) ? ' neg' : ' pos') : ''} s-${e.side}"><b>${esc(e.txt)}</b>${e.why ? ` <span>${esc(e.why)}</span>` : ''}</span>`);
@@ -4295,7 +4296,8 @@ function openMon(id) {
     ${evos.length ? `<div class="evb">${evos.map(e => `<button class="btn sm${e.lv && lv >= e.lv ? ' pri' : ''}" data-evolve="${x.id}" data-to="${esc(e.to)}">${spr(e.to, 28)}Evolve into ${esc(e.to)}<span class="mut sm2">${e.lv ? `Lv ${e.lv}` : esc(e.txt.replace(/^Evolves into \S+ /, ''))}</span></button>`).join('')}</div>` : ''}
 
     <p class="mut" style="font-size:12.5px;margin:6px 0 0">Levelled up since your last save? Set it here and every calc uses the new level until you load a newer save.</p>`}</div>
-    <h3>Moves</h3><div class="mvs">${m.moves.map(mv => mchip(mv)).join('')}</div>
+    <h3>Moves${x.dead ? '' : ' <span class="mut phint">hold to swap</span>'}</h3><div class="mvs">${m.moves.map((mv, i) => mchip(mv, x.dead ? '' : `data-swmv="${i}"`)).join('')}</div>
+    ${m.movesFrom ? `<div class="evnote">Moves changed in the app <button class="lnk" data-unmoves="${x.id}">Back to save</button></div>` : ''}
     <h3>Stats${over ? ` at Lv${lv}` : ''}</h3><div class="card stats">${stats}</div>
     ${x.dead ? '' : `<h3>IV medals</h3><div id="ivhl" class="ivhl"><div class="ivprog"><span class="spin"></span></div></div>`}
     ${evoCompare(normSp(m.species)) || (ls.length ? `<h3>Next level-up moves</h3><div class="card ls">${ls.map(([l, mv]) => `<div class="r ${cap && cap.cap && l <= cap.cap ? 'up' : ''}"><span class="lvv">${l}</span>${mchip(mv)}</div>`).join('')}</div>` : '')}
@@ -4308,7 +4310,7 @@ function openMon(id) {
     mem.afterClose = () => { mem.monOpen = null; if (st.tab === 'team') renderTeam(); };
   }
   if (!x.dead) {
-    const sig = [id, lvOf(x), x.m.species, x.m.item, st.ti].join('|');
+    const sig = [id, lvOf(x), x.m.species, x.m.item, x.m.moves.join(), st.ti].join('|');
     if (mem.ivhl && mem.ivhl.sig === sig) { $('#ivhl').innerHTML = mem.ivhl.html; paintIVs(mem.ivhl.medals); }
     else runHighlights(id, sig);
   }
@@ -4583,6 +4585,7 @@ function showLearn() {
 }
 function learnClick(e) {
   const el = $('#mpick'); if (!el || !el.classList.contains('learn') || !el.contains(e.target)) return false;
+  if (mem.mvSwap) return mvSwapClick(e);
   const L0 = mem.learn, it = L0 && L0.cur; if (!it) return true;
   const tg = e.target, x = myMons().find(y => y.k === it.k);
   const keep = moves => { st.moveOver[it.k] = {moves, lv: Math.max(it.l, (st.moveOver[it.k] || {}).lv || 0)}; touchState(); toast(`${label(x.m)} learned ${it.mv}`); };
@@ -4591,6 +4594,62 @@ function learnClick(e) {
   else if (tg.closest('[data-lskipall]') || tg.closest('[data-lx]')) L0.q = [];
   else if (!tg.closest('[data-lskip]')) return true;
   showLearn(); return true;
+}
+// ================= hold a move on a mon's card: swap it for one it has forgotten
+// groups: 'save' = the save still has it (replaced in the app), 'lv' = level-up moves the Move Relearner can teach now,
+// 'pre' = only an earlier form learns it (up to the level it evolved), so the relearner can't bring it back
+function forgottenMoves(x) {
+  const m = x.m, lv = lvOf(x), id = n => key(L.fixMove(mvName(n))), have = new Set(m.moves.map(id)), out = [];
+  const add = (q, l, g, from) => { const i = id(q); if (have.has(i)) return; have.add(i); out.push({mv: mvName(q), l, g, from}); };
+  const ls = (sp, top) => ((D.dex[normSp(sp)] || {}).ls || []).filter(([l]) => l <= top).slice().reverse();
+  (m.movesFrom || []).forEach(q => add(q, 0, 'save'));
+  ls(m.species, lv).forEach(([l, q]) => add(q, l, 'lv'));
+  for (let to = normSp(m.species), sp = preEvo(to), n = 0; sp && n < 3; to = normSp(sp), sp = preEvo(sp), n++) {
+    const e = (EVO[sp] || []).find(v => normSp(v.to) === to);
+    ls(sp, Math.min(lv, (e && e.lv) || lv)).forEach(([l, q]) => add(q, l, 'pre', sp));
+  }
+  return out;
+}
+// fights still ahead whose plan (or another plan tab) uses this move on this mon
+function plansUsing(x, mv) {
+  return Object.keys(st.plans).filter(n => TIDX[n] != null && !beaten(n) && [st.plans[n]].concat(st.plans[n].alts || []).some(p =>
+    (p.steps || []).some(s => s.kind === 'move' && L.sameMove(s.mv, mv) && (stepMon(s) || {}).k === x.k)));
+}
+function openMvSwap(id, i) {
+  const x = myMons().find(y => y.id === id); if (!x || x.dead || x.m.moves[i] == null) return;
+  const old = mvName(x.m.moves[i]), list = forgottenMoves(x), used = plansUsing(x, old);
+  mem.mvSwap = {k: x.k, i, old, list};
+  const line = (mv, tag) => { const o = moveInfo(mv);
+    return `<span class="fgt">${mchip(mv)}${tag ? `<span class="fgl">${tag}</span>` : ''}${o.acc && o.acc < 100 ? `<span class="fgl">${o.acc}% acc</span>` : ''}${o.prio ? `<span class="fgl">priority ${o.prio > 0 ? '+' : ''}${o.prio}</span>` : ''}</span><span class="fge">${esc(o.eff || '')}</span>`; };
+  const grp = (g, title, note) => { const r = list.map((q, n) => [q, n]).filter(([q]) => q.g === g);
+    return r.length ? `<div class="fgh"><b>${title}</b>${note ? `<span class="mut">${note}</span>` : ''}</div>${r.map(([q, n]) => `<button class="fgm" data-fgm="${n}">${line(q.mv, g === 'pre' ? `${esc(q.from)} Lv ${q.l}` : q.l ? `Lv ${q.l}` : '')}</button>`).join('')}` : ''; };
+  let el = $('#mpick'); if (!el) { el = document.createElement('div'); el.id = 'mpick'; el.className = 'mpick'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="mpb" data-fgx></div><div class="mpp lrn" role="dialog" aria-label="Swap a move">
+    <div class="mph"><div class="row" style="gap:8px">${spr(x.m.species, 40)}<div><b>Swap ${esc(old)}</b><div class="mut sm2">${esc(label(x.m))} · Lv ${lvOf(x)}</div></div></div><button class="xbtn" data-fgx aria-label="Close">×</button></div>
+    <div class="fgm now">${line(old, 'now')}</div>
+    ${used.length ? `<div class="tcw">Your plan for ${esc(used.slice(0, 2).map(n => n.replace(/ @ .*$/, '')).join(' and '))}${used.length > 2 ? ` and ${used.length - 2} more` : ''} uses ${esc(old)}.</div>` : ''}
+    ${grp('save', 'In your save')}${grp('lv', 'Forgotten moves', canRelearn(D.trainers[st.ti]) ? 'Move Relearner, 1 Heart Scale' : 'Move Relearner, once you reach Fallarbor')}${grp('pre', 'From before it evolved', 'the Relearner can\'t teach these')}
+    ${list.length ? '<p class="mut sm2" style="margin:10px 2px 0">Every calc uses the new move until you load a newer save.</p>' : '<p class="mut sm" style="margin:10px 2px 0">No forgotten moves at this level.</p>'}</div>`;
+  el.classList.add('on', 'learn');
+}
+function closeMvSwap() { mem.mvSwap = null; const el = $('#mpick'); if (el) el.classList.remove('on', 'learn'); }
+function mvSwapClick(e) {
+  const S = mem.mvSwap, b = e.target.closest('[data-fgm]');
+  if (b) { const q = S.list[+b.dataset.fgm], x = myMons().find(y => y.k === S.k); closeMvSwap(); if (q && x) swapMove(x, S.i, q); }
+  else if (e.target.closest('[data-fgx]')) closeMvSwap();
+  return true;
+}
+function setMoves(x, moves, lv) {
+  const from = x.m.movesFrom || x.m.moves;
+  if (from.length === moves.length && from.every((q, i) => L.sameMove(q, moves[i]))) delete st.moveOver[x.k];
+  else st.moveOver[x.k] = {moves, lv: Math.max(lv, (st.moveOver[x.k] || {}).lv || 0)};
+  touchState();
+  if (mem.monOpen) openMon(mem.monOpen); else rerender();
+  if (mem.calc && mem.monPeek) drawCalc();   // the card is open on top of the calc
+}
+function swapMove(x, i, q) {
+  const mv = x.m.moves.slice(), old = mvName(mv[i]); mv[i] = q.mv;
+  setMoves(x, mv, q.l || 0); toast(`${label(x.m)}: ${old} → ${q.mv}`, 2400);
 }
 // level the whole box (or party) to one level, then walk through the new moves
 function openLevelBox() {
@@ -5104,7 +5163,7 @@ function bind() {
       if (id === 'gtok') { doConnect(); return; }
     }
     if (e.key === 'Escape' && $('#peek') && $('#peek').classList.contains('on') && !($('#mpick') && $('#mpick').classList.contains('on'))) closePeek();
-    else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('learn')) { if (mem.learn) mem.learn.q = []; showLearn(); }
+    else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('learn')) { if (mem.mvSwap) { closeMvSwap(); return; } if (mem.learn) mem.learn.q = []; showLearn(); }
     else if (e.key === 'Escape' && $('#mpick') && $('#mpick').classList.contains('on')) closeMonPick();
     else if (e.key === 'Escape' && $('#sheet').classList.contains('on')) closeSheet();
     else if (st.tab === 'battle' && !$('#sheet').classList.contains('on') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); }
@@ -5194,6 +5253,8 @@ function bind() {
       const id = lvb.parentElement.dataset.lv, x = myMons().find(y => y.id === id); if (!x) return;
       setLevel(x, lvOf(x) + +lvb.dataset.d, () => openMon(id)); return;
     }
+    const unm = tg.closest('[data-unmoves]');
+    if (unm) { const x = myMons().find(y => y.id === unm.dataset.unmoves); if (x && x.m.movesFrom) setMoves(x, x.m.movesFrom.slice(), 0); return; }
     const lvr = tg.closest('[data-lvreset]');
     if (lvr) { const x = myMons().find(y => y.id === lvr.dataset.lvreset); if (x) { delete st.lvOver[x.k]; touchState(); openMon(x.id); } return; }
     const ep = tg.closest('[data-encpick]');
@@ -5229,8 +5290,9 @@ function bind() {
   });
   // hold a mon: Party view swaps it; anywhere else (Box view strip, calc picker, calc switch chips) shows its profile on top
   let lpT = null;
-  const LP_SEL = '#mstrip .mm[data-me], #mpick:not(.learn) .mpi[data-mpi], [data-addsw], .whob[data-pick="me"], [data-mvi], #cb .rl .tc, .spop .smr .tc, .foe .mvs .tc, #partyg .bm';
+  const LP_SEL = '[data-swmv], #mstrip .mm[data-me], #mpick:not(.learn) .mpi[data-mpi], [data-addsw], .whob[data-pick="me"], [data-mvi], #cb .rl .tc, .spop .smr .tc, .foe .mvs .tc, #partyg .bm';
   const lpAction = el => {
+    if (el.matches('[data-swmv]')) return mem.monOpen ? () => openMvSwap(mem.monOpen, +el.dataset.swmv) : null;
     // hold a move: what it does, with EK's changes
     if (el.matches('[data-mvi]')) return () => showMoveInfo(el.dataset.mvi);
     if (el.matches('#partyg .bm')) { const x = myMons().find(y => y.id === el.dataset.mon); return x && !x.dead ? () => openSwap(x.k) : null; }
@@ -5485,5 +5547,5 @@ function swSetup() {
 }
 
 // Test hook, local test servers only: __ek.st, __ek.D, __ek.idx('Leader Brawly'), __ek.rerender(), __ek.sim(t, steps) = simPlan
-if (location.hostname === 'localhost') window.__ek = {ring: ringOf, meIn: meInput, get st() { return st; }, get D() { return D; }, idx: n => TIDX[n], rerender, setTab, sim: (t, steps) => simPlan(t, steps), alive, stepMon, planNextFoe, bat, myMons};
+if (location.hostname === 'localhost') window.__ek = {ring: ringOf, forgot: forgottenMoves, meIn: meInput, get st() { return st; }, get D() { return D; }, idx: n => TIDX[n], rerender, setTab, sim: (t, steps) => simPlan(t, steps), alive, stepMon, planNextFoe, bat, myMons};
 }
