@@ -479,8 +479,20 @@ const DEFAULTS = {v: 3, upd: 0, ti: 0, tab: 'battle', active: null, starter: 'au
 let localOK = true;
 function loadLocal() { try { const o = JSON.parse(localStorage.getItem(LKEY)); return o && typeof o === 'object' ? o : {}; } catch (e) { localOK = false; return {}; } }
 const st = Object.assign(clone(DEFAULTS), loadLocal());
+// Move names stored by app versions before 24 Dec 2026, which read EK's reused save slots under their vanilla names.
+// EK has none of these moves, so renaming is always safe to repeat.
+const OLD_MV = {'Sludge': 'Sludge Bomb', 'Icicle Spear?': 'Ice Shard', 'Horn Drill?': 'Drill Run', 'Skull Bash?': 'Head Smash', 'Spark?': 'Wild Charge', 'Fury Cutter?': 'X-scissors',
+  'Eruption?': 'Draco Meteor', 'Arm Thrust?': 'Force Palm', 'Astonish?': 'Shadow Sneak', 'Air Cutter?': 'Air Slash', 'Metal Sound?': 'Flash Cannon'};
+const newMv = n => OLD_MV[n] || n;
+function fixMoveNames(sv) {
+  if (sv) for (const m of (sv.party || []).concat(...(sv.boxes || []).map(b => b.mons || []))) if (m && m.moves) m.moves = m.moves.map(newMv);
+  return sv;
+}
 function fixShape() {
   for (const k of ['lvOver', 'fainted', 'battle', 'plans', 'planDel', 'itemOver', 'evoOver', 'moveOver', 'planMin', 'planHide']) if (!st[k] || typeof st[k] !== 'object' || Array.isArray(st[k])) st[k] = {};
+  fixMoveNames(st.save);
+  for (const o of Object.values(st.moveOver)) if (o && Array.isArray(o.moves)) o.moves = o.moves.map(newMv);
+  for (const p of Object.values(st.plans)) if (p && Array.isArray(p.steps)) for (const s of p.steps) if (s && s.mv) s.mv = newMv(s.mv);
   if (!Array.isArray(st.runs)) st.runs = [];
   if (!Array.isArray(st.partyOver)) st.partyOver = [];
   if (!st.run || typeof st.run !== 'object') st.run = newRun();
@@ -592,7 +604,7 @@ function onRemoteSave(s) {
   if (!s.exists && !fresh) return;
   if (s.exists) {
     const r = s.data();
-    if (r.save && (r.upd || 0) > (st.saveUpd || 0)) { st.save = clone(r.save); st.saveUpd = r.upd; saveLocal(); remoteChanged(); }
+    if (r.save && (r.upd || 0) > (st.saveUpd || 0)) { st.save = fixMoveNames(clone(r.save)); st.saveUpd = r.upd; saveLocal(); remoteChanged(); }
     else if ((r.upd || 0) < (st.saveUpd || 0) && fresh) Sync.dirty.save = true;
   } else if (st.save) Sync.dirty.save = true;
   if (fresh && !Sync.seen.save) { Sync.seen.save = true; seenAll(); }
@@ -2110,11 +2122,11 @@ function drawCalc(resultsOnly) {
     <div class="stp" data-b="foe:${k}"><button data-d="-1">−</button><b>${bv(fs, k)}</b><button data-d="1">+</button></div>`).join('');
   const wNow = f.weather || '';
   const anyMods = (ms.b && Object.keys(ms.b).length) || (fs.b && Object.keys(fs.b).length) || ms.st != null || fs.st || ff.myRef || ff.myLS || ff.foeRef || ff.foeLS || ff.weather != null;
-  const stTitle = stg ? (stg.s.kind === 'foe' ? `${t.m[stg.s.foe].s} uses ${stg.s.mv}` : stg.s.kind === 'switch' ? `Switch to ${label(x.m)}` : `${label(x.m)} uses ${stg.s.mv}`) : '';
+  const stTitle = stg ? (stg.peek ? `Looking at ${label(x.m)}` : stg.s.kind === 'foe' ? `${t.m[stg.s.foe].s} uses ${stg.s.mv}` : stg.s.kind === 'switch' ? `Switch to ${label(x.m)}` : `${label(x.m)} uses ${stg.s.mv}`) : '';
   const stageBar = stg ? `<div class="stagebar"><button class="sb" data-stage="${stg.prev != null ? stg.prev : ''}" ${stg.prev == null ? 'disabled' : ''} aria-label="Previous step">‹</button>
-    <div class="grow"><b>Step ${stg.n} of ${stg.of}</b><span>${esc(stTitle)}</span><small>Before this step, worst case. Changes here carry through the rest of the plan.</small></div>
+    <div class="grow"><b>Step ${stg.n} of ${stg.of}</b><span>${esc(stTitle)}</span><small>${stg.peek ? 'Not in the plan. Add a move to put it in here.' : 'Before this step, worst case. Changes here carry through the rest of the plan.'}</small></div>
     <button class="sb" data-stage="${stg.next != null ? stg.next : ''}" ${stg.next == null ? 'disabled' : ''} aria-label="Next step">›</button>
-    <div class="stbtns"><button class="btn sm" data-stage="end">End</button><button class="lnk" data-stagepop="${stg.i}">Details</button></div></div>` : '';
+    <div class="stbtns"><button class="btn sm" data-stage="end">End</button>${stg.peek ? '' : `<button class="lnk" data-stagepop="${stg.i}">Details</button>`}</div></div>` : '';
   // boosts, drops, status and screens in play, inside each mon's box; tap one to see where it came from
   const chipsOf = (side, o, stt) => {
     const out = Object.entries(o || {}).filter(([, v]) => v).map(([k, v]) => `<button class="bch ${v < 0 ? 'neg' : 'pos'}" data-bsrc="${side}:${k}">${STATN[STATK.indexOf(k)]} ${v > 0 ? '+' : '−'}${Math.abs(v)}</button>`);
@@ -2170,7 +2182,14 @@ function calcEvents(e) {
   const stageInsert = (step, replace) => {
     const stg = calcStage(c); if (!stg) return false;
     const P = clone(stg.p), cur = P.steps[stg.i];
-    if (replace && replace(cur)) { cur.mv = step.mv; savePlanObj(t, P); c.at = {i: stg.i, sig: stepSig(cur)}; toast(`Step ${stg.n} now: ${shortMv(step.mv)}. The rest of the plan updates from here.`, 2200); }
+    if (stg.peek) {
+      // looking at a mon the plan doesn't have in here: its own move brings a switch step with it (only if the step before isn't already that mon)
+      const pk = clone(stg.peek), add = pk.kind === 'switch' && step.kind === 'move' ? [pk, step] : [step];
+      if (add.length === 1 && pk.ov && step.mk === pk.mk) step.ov = pk.ov;
+      P.steps.splice(stg.i, 0, ...add); savePlanObj(t, P);
+      const at = stg.i + add.length; c.at = {i: at, sig: stepSig(P.steps[at])};
+      toast(add.length === 2 ? `Added at step ${stg.n}: switch to ${step.me}, then ${shortMv(step.mv)}` : `Added at step ${stg.n}. The rest of the plan updates from here.`, 2200);
+    } else if (replace && replace(cur)) { cur.mv = step.mv; savePlanObj(t, P); c.at = {i: stg.i, sig: stepSig(cur)}; toast(`Step ${stg.n} now: ${shortMv(step.mv)}. The rest of the plan updates from here.`, 2200); }
     else {
       // on a switch step, a move or foe move for the mon coming in goes right after the switch
       const after = cur.kind === 'switch' && step.kind !== 'switch' && (stepMon(cur) || {}).k === step.mk, pos = after ? stg.i + 1 : stg.i;
@@ -2185,12 +2204,15 @@ function calcEvents(e) {
   if (pk) {
     if (pk.dataset.pick === 'me') openMonPick('Your mon', myPickItems(calcMe().k), k => {
       const y = alive().find(z => z.k === k);
-      const stg = c.at && y && k !== calcMe().k ? calcStage(c) : null;
+      const stg = c.at && y ? calcStage(c) : null;
       if (stg) {
-        // at a plan step: switch to it right here; the calc stays on that switch, showing the mon you picked
-        const P = clone(stg.p), sw = {kind: 'switch', foe: c.j, me: label(y.m), mk: k, txt: ''};
-        P.steps.splice(stg.i, 0, sw); savePlanObj(t, P); c.at = {i: stg.i, sig: stepSig(sw)}; c.k = k; st.active = k; c.info = null;
-        toast(`Added at step ${stg.n}: switch to ${label(y.m)}. Moves you add now go after it.`, 2400); drawCalc(); return;
+        // at a plan step: just look at it there. The plan doesn't change until you add a move
+        delete c.at.peek;
+        if (k !== (stepMon(stg.p.steps[stg.i]) || {}).k) {
+          const before = stg.p.steps.slice(0, stg.i).filter(q => q.kind).map(stepMon).filter(Boolean).pop(), sw = before && before.k !== k;
+          c.at.peek = {kind: sw ? 'switch' : 'move', foe: c.j, me: label(y.m), mk: k, txt: ''}; if (!sw) c.at.peek.mv = '';
+        }
+        c.k = k; st.active = k; c.info = null; touchState(); drawCalc(); return;
       }
       c.at = null; c.info = null; c.k = k; st.active = k; touchState(); drawCalc(); }, isBoss(t) ? {t, foes: [t.m[c.j]]} : null);
     else { const dd = new Set([...(st.fainted[t.n] || []), ...(c.noPlanHP ? [] : planView(t, calcMe(), c.j, calcStage(c)).down || [])]); openMonPick(`${t.n.replace(/ @ .*$/, '')}'s team`, t.m.map((m, i) => ({id: String(i), sp: m.s, name: m.s, sub: `Lv${m.l}`, on: i === c.j, dim: dd.has(i)})), v => { c.at = null; c.j = +v; st.calcOpen = {n: t.n, j: c.j}; touchState(); drawCalc(); }); }
@@ -2746,11 +2768,13 @@ function calcStage(c) {
   const p = st.plans[c.t.n]; if (!p || !p.steps) { c.at = null; return null; }
   let i = c.at.i;
   if (!p.steps[i] || stepSig(p.steps[i]) !== c.at.sig) { i = p.steps.findIndex(q => stepSig(q) === c.at.sig); if (i < 0) { c.at = null; return null; } c.at.i = i; }
-  const s = p.steps[i]; if (!s.kind) { c.at = null; return null; }
-  const sim = simPlan(c.t, p.steps), inf = sim[i]; if (!inf) { c.at = null; return null; }
+  if (!p.steps[i].kind) { c.at = null; return null; }
+  // another of your mons picked at this step: simulated as if it came in here, never saved until you add its move
+  const pk = c.at.peek && stepMon(c.at.peek) ? c.at.peek : null, all = pk ? [...p.steps.slice(0, i), pk, ...p.steps.slice(i)] : p.steps, s = all[i];
+  const sim = simPlan(c.t, all), inf = sim[i]; if (!inf) { if (pk) { delete c.at.peek; return calcStage(c); } c.at = null; return null; }
   const down = new Set(); for (let q = 0; q < i; q++) if (sim[q] && sim[q].hf1 && sim[q].hf1[1] <= 0 && p.steps[q].foe != null) down.add(p.steps[q].foe);
   const kinds = p.steps.map((q, n) => q.kind ? n : -1).filter(n => n >= 0);
-  return {i, s, inf, p, down, n: kinds.indexOf(i) + 1, of: kinds.length, prev: kinds[kinds.indexOf(i) - 1], next: kinds[kinds.indexOf(i) + 1]};
+  return {i, s, inf, p, down, peek: pk, n: kinds.indexOf(i) + 1, of: kinds.length, prev: kinds[kinds.indexOf(i) - 1], next: kinds[kinds.indexOf(i) + 1]};
 }
 // redraw with the tapped plan step held where it is on screen, so you can tap from step to step
 function keepStep(sel, draw) {
@@ -2773,7 +2797,8 @@ function enterStage(t, i, keep) {
 function calcEdit(t, c, side) {
   const stg = calcStage(c);
   if (!stg) return {o: sideState(t, side, side === 'me' ? calcMe().k : c.j), save: () => touchState()};
-  const s = stg.p.steps[stg.i]; s.ov = s.ov || {}; const o = s.ov[side] || (s.ov[side] = {});
+  const s = stg.peek || stg.p.steps[stg.i]; s.ov = s.ov || {}; const o = s.ov[side] || (s.ov[side] = {});
+  if (stg.peek) return {o, stg, save: () => {}}; // kept with the look, saved if you add a move
   return {o, stg, save: () => { savePlanObj(t, stg.p); c.at.sig = stepSig(stg.p.steps[stg.i]); }};
 }
 // their mon is down at the end of the plan (worst case for you still KOs it): who the AI sends in next
@@ -5224,7 +5249,7 @@ function bind() {
       const h = saveHist(), e = h[+rs.dataset.restore]; if (!e) return;
       const cur = st.save; h.splice(+rs.dataset.restore, 1);
       try { localStorage.setItem(HIST_KEY, JSON.stringify(h)); } catch (er) {}
-      pushSaveHist(cur); st.save = e.s; st.partyOver = []; touchSave(); touchState(); closeSheet(); rerender();
+      pushSaveHist(cur); st.save = fixMoveNames(e.s); st.partyOver = []; touchSave(); touchState(); closeSheet(); rerender();
       toast(`Restored save #${e.s.save_index}. Your previous one is in Earlier saves.`, 2600); return;
     }
     const evu = tg.closest('[data-unevolve]');
@@ -5504,7 +5529,7 @@ async function boot() {
       const all = new Uint8Array(got); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
       text = new TextDecoder().decode(all);
     } else text = await res.text();
-    D = JSON.parse(text);
+    D = JSON.parse(text); fixMoveNames(D.lastSave);
   } catch (e) { $('#boot').innerHTML = `<div class="empty">Couldn't load the EK data. If you're offline, open the app once with signal so it can save itself for offline use.</div>`; return; }
   L = window.EKLogic; SAVP = window.EKSav.make(D.sav);
   indexData();
